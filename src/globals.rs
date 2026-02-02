@@ -1,0 +1,48 @@
+use dioxus::prelude::*;
+
+pub fn new(){
+    let cap = Cap::new();
+    use_context_provider(|| cap);
+    let sys = Sys::new();
+    use_context_provider(|| sys);
+}
+
+#[derive(Clone)]
+pub struct Cap {
+    pub image_src: Signal<String>,
+    pub fps: Signal<i32>,
+    pub latency: Signal<f64>,
+    pub model_latency: Signal<f64>
+}
+
+impl Cap {
+    pub fn new() -> Self{
+        Self {
+            image_src: Signal::new("data:image/png;base64,".to_string()),
+            fps: Signal::new(0),
+            latency: Signal::new(0.0),
+            model_latency: Signal::new(0.0)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Sys {
+    pub os: Signal<String>,
+    pub total_memory: Signal<u64>,
+    pub used_memory: Signal<u64>,
+    pub total_vram: Signal<u64>,
+    pub used_vram: Signal<u64>
+}
+
+impl Sys {
+    pub fn new() -> Self {
+        Self {
+            os: Signal::new("".to_string()),
+            total_memory: Signal::new(0),
+            used_memory: Signal::new(0),
+            total_vram: Signal::new(0),
+            used_vram: Signal::new(0)
+        }
+    }
+}

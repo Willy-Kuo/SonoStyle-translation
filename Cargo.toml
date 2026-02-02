@@ -1,0 +1,27 @@
+[package]
+name = "sono-style-translation"
+version = "0.1.0"
+authors = ["Willy-Kuo <willykuo0731@gmail.com>"]
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+anyhow = "1.0.100"
+base64 = "0.22.1"
+dioxus = { version = "0.7.1", features = ["router"] }
+image = "0.25.9"
+nvml-wrapper = "0.11.0"
+sysinfo = "0.38.0"
+tch = "0.22.0"
+tokio = "1.49.0"
+v4l = "0.14.0"
+
+[features]
+default = ["desktop"]
+# The feature that are only required for the web = ["dioxus/web"] build target should be optional and only enabled in the web = ["dioxus/web"] feature
+web = ["dioxus/web"]
+# The feature that are only required for the desktop = ["dioxus/desktop"] build target should be optional and only enabled in the desktop = ["dioxus/desktop"] feature
+desktop = ["dioxus/desktop"]
+# The feature that are only required for the mobile = ["dioxus/mobile"] build target should be optional and only enabled in the mobile = ["dioxus/mobile"] feature
+mobile = ["dioxus/mobile"]

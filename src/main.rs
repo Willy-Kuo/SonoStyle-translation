@@ -15,7 +15,6 @@ use views::{Home, Navbar, Generally, Information, Model};
 
 mod views;
 mod globals;
-mod concurrent;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
@@ -116,7 +115,6 @@ fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64
 #[component]
 fn App() -> Element {
     let _ = globals::new();
-    let _ = concurrent::run();
 
     use_future(move || async move {
         let device = Device::cuda_if_available();

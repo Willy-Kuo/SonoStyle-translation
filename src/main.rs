@@ -11,7 +11,7 @@ mod capture;
 use dioxus::prelude::*;
 use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
 
-use views::{Home, Navbar, Generally, Information, Model};
+use views::{Home, Navbar, Settings, Information, Model};
 
 mod components;
 mod views;
@@ -22,8 +22,8 @@ mod config;
 #[rustfmt::skip]
 enum Route {
     #[layout(Navbar)]
-        #[route("/generally")]
-        Generally {},
+        #[route("/Settings")]
+        Settings {},
         
         #[route("/information")]
         Information {},

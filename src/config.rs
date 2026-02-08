@@ -14,7 +14,7 @@ pub fn init_config_state(config_path: String) {
                 device_idx: *device_idx
             },
             view: ViewData { home: HomeData { dual_display: *dual_display }, 
-                generally: GenerallyData {  }, information: InformationData {  }, 
+                settings: SettingsData {  }, information: InformationData {  }, 
                 model: ModelData {  } 
             }
         };
@@ -51,7 +51,7 @@ impl Config {
         Self {
             capture: Capture { device_idx: Signal::new(data.capture.device_idx) },
             view: View { home: Home { dual_display: Signal::new(data.view.home.dual_display) }, 
-                generally: Generally {  }, 
+                settings: Settings {  }, 
                 information: Information {  }, 
                 model: Model {  } 
             }
@@ -78,11 +78,11 @@ struct InformationData {
 }
 
 #[derive(Clone, Copy)]
-pub struct Generally {
+pub struct Settings {
     
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
-struct GenerallyData {
+struct SettingsData {
     
 }
 
@@ -98,14 +98,14 @@ struct HomeData {
 #[derive(Clone, Copy)]
 pub struct View {
     pub home: Home,
-    pub generally: Generally,
+    pub settings: Settings,
     pub information: Information,
     pub model: Model
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ViewData {
     home: HomeData,
-    generally: GenerallyData,
+    settings: SettingsData,
     information: InformationData,
     model: ModelData
 }

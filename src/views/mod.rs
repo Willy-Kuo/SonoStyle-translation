@@ -11,8 +11,8 @@
 mod home;
 pub use home::Home;
 
-mod generally;
-pub use generally::Generally;
+mod settings;
+pub use settings::Settings;
 
 mod navbar;
 pub use navbar::Navbar;

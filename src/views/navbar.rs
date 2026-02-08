@@ -20,8 +20,8 @@ pub fn Navbar() -> Element {
                 "Information"
             }
             Link {
-                to: Route::Generally {  },
-                "Generally"
+                to: Route::Settings {  },
+                "Settings"
             }
             Link {
                 to: Route::Model {  },

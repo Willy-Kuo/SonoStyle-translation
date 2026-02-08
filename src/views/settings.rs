@@ -8,7 +8,7 @@ use std::time;
 use crate::components::*;
 
 #[component]
-pub fn Generally() -> Element {
+pub fn Settings() -> Element {
     let nav = use_navigator();
     let handle_keydown = move |evt: KeyboardEvent| {
         match evt.key() {
@@ -40,8 +40,10 @@ pub fn Generally() -> Element {
             onkeydown: handle_keydown,
             style: "width: 100vw; height: 100vh; display: flex; flex-direction: column; overflow: hidden;",
             div{
-                br {  }
-                h1 {
+                h1 { 
+                    "General"
+                }
+                p {
                     "Device Index"
                     select {
                         value: "{config.capture.device_idx}",
@@ -56,7 +58,7 @@ pub fn Generally() -> Element {
                         }
                     }
                 }
-                h1 {
+                p {
                     "Dual Display"
                     Switch {
                         checked: (config.view.home.dual_display)(),
@@ -67,7 +69,7 @@ pub fn Generally() -> Element {
                         SwitchThumb {}
                     }
                 }
-                h1 {
+                p {
                     "Model"
                     // select {
                     //     value: "{}",

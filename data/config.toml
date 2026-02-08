@@ -1,0 +1,11 @@
+[capture]
+device_idx = 0
+
+[view.home]
+dual_display = false
+
+[view.generally]
+
+[view.information]
+
+[view.model]

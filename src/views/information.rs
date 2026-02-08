@@ -51,15 +51,15 @@ pub fn Information() -> Element {
             div{
                 style: "flex: 1;",
                 h1 {
-                    "fps: {cap_status.fps}"
+                    "FPS: {cap_status.fps}"
                     br {  }
-                    "latency: {cap_status.latency} ms"
+                    "Latency: {cap_status.latency} ms"
                     br {  }
-                    "model latency: {cap_status.model_latency} ms"
+                    "Model Latency: {cap_status.model_latency} ms"
                     br {  }
-                    "memory: {sys_status.used_memory} / {sys_status.total_memory} MB"
+                    "Memory: {sys_status.used_memory} / {sys_status.total_memory} MB"
                     br {  }
-                    "vram: {sys_status.used_vram} / {sys_status.total_vram} MB"
+                    "VRAM: {sys_status.used_vram} / {sys_status.total_vram} MB"
                 }
             }
 

@@ -10,11 +10,14 @@ edition = "2021"
 anyhow = "1.0.100"
 base64 = "0.22.1"
 dioxus = { version = "0.7.1", features = ["router"] }
+dioxus-primitives = { git = "https://github.com/DioxusLabs/components", version = "0.0.1", default-features = false }
 image = "0.25.9"
 nvml-wrapper = "0.11.0"
+serde = "1.0.228"
 sysinfo = "0.38.0"
 tch = "0.22.0"
 tokio = "1.49.0"
+toml = "0.9.11"
 v4l = "0.14.0"
 
 [features]

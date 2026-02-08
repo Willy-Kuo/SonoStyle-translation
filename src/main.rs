@@ -13,8 +13,10 @@ use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
 
 use views::{Home, Navbar, Generally, Information, Model};
 
+mod components;
 mod views;
 mod globals;
+mod config;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
@@ -37,10 +39,12 @@ enum Route {
 
 const MAIN_CSS: Asset = asset!("/assets/styling/main.css");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
+const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 
 fn main() {
     let window = WindowBuilder::new()
-        .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        .with_inner_size(LogicalSize::new(1280.0, 720.0))
+        .with_title("SonoStyle Translation");
     let config = Config::new()
         .with_window(window)
         .with_menu(None); 
@@ -114,14 +118,16 @@ fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64
 
 #[component]
 fn App() -> Element {
-    let _ = globals::new();
+    let _ = globals::init_global_state();
+    let _ = config::init_config_state("data/config.toml".to_string());
 
     use_future(move || async move {
+        let config = use_context::<config::Config>();
         let device = Device::cuda_if_available();
         let vs = tch::nn::VarStore::new(device);
         let model = build_resnet(&vs.root(), (3, 256, 256), 9);
         
-        let cap = match Cap::new(0, (1280, 720), capture::Model {layers: model, vs, device: device}, "G_AB.safetensors".to_string()) {
+        let cap = match Cap::new((config.capture.device_idx)(), (1280, 720), capture::Model {layers: model, vs, device: device}, "G_AB.safetensors".to_string()) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("無法初始化攝影機或模型: {:?}", e);
@@ -149,6 +155,7 @@ fn App() -> Element {
     rsx! {
         document::Link { rel: "stylesheet", href: MAIN_CSS }
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
+        document::Link { rel: "stylesheet", href: THEME_CSS }
 
         Router::<Route> {}
     }

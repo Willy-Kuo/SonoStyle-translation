@@ -1,18 +1,18 @@
 use dioxus::prelude::*;
 
-pub fn new(){
+pub fn init_global_state(){
     let cap = Cap::new();
     use_context_provider(|| cap);
     let sys = Sys::new();
     use_context_provider(|| sys);
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Cap {
     pub image_src: Signal<String>,
     pub fps: Signal<i32>,
     pub latency: Signal<f64>,
-    pub model_latency: Signal<f64>
+    pub model_latency: Signal<f64>,
 }
 
 impl Cap {
@@ -21,12 +21,12 @@ impl Cap {
             image_src: Signal::new("data:image/png;base64,".to_string()),
             fps: Signal::new(0),
             latency: Signal::new(0.0),
-            model_latency: Signal::new(0.0)
+            model_latency: Signal::new(0.0),
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Sys {
     pub os: Signal<String>,
     pub total_memory: Signal<u64>,

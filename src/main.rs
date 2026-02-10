@@ -22,7 +22,7 @@ mod config;
 #[rustfmt::skip]
 enum Route {
     #[layout(Navbar)]
-        #[route("/Settings")]
+        #[route("/settings")]
         Settings {},
         
         #[route("/information")]
@@ -54,6 +54,40 @@ fn main() {
         .launch(App);
 }
 
+#[derive(Debug)]
+pub struct ResidualBlock {
+    conv1: nn::Conv2D,
+    conv2: nn::Conv2D,
+}
+
+impl ResidualBlock {
+    pub fn new(p: &Path, dim: i64) -> Self {
+        let p_block = p / "block";
+        let cfg = ConvConfig { padding: 0, ..Default::default() };
+        ResidualBlock {
+            conv1: nn::conv2d(&p_block / "1", dim, dim, 3, cfg),
+            conv2: nn::conv2d(&p_block / "5", dim, dim, 3, cfg),
+        }
+    }
+}
+
+pub fn reflection_pad(xs: &Tensor, padding: i64) -> Tensor {
+    xs.reflection_pad2d(&[padding, padding, padding, padding])
+}
+
+impl ModuleT for ResidualBlock {
+    fn forward_t(&self, xs: &Tensor, _train: bool) -> Tensor {
+        let out = reflection_pad(xs, 1)
+            .apply(&self.conv1)
+            .instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false)
+            .relu();
+        let out = reflection_pad(&out, 1)
+            .apply(&self.conv2)
+            .instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false);
+        xs + out
+    }
+}
+
 fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64) -> Vec<Box<dyn ModuleT>> {
     let channels = input_shape.0;
     let mut layers: Vec<Box<dyn ModuleT>> = Vec::new();
@@ -61,7 +95,7 @@ fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64
     let mut idx = 0;
     let out_features = 64;
     let pad_c = channels;
-    layers.push(Box::new(nn::func_t(move |xs, _| capture::reflection_pad(xs, pad_c))));
+    layers.push(Box::new(nn::func_t(move |xs, _| reflection_pad(xs, pad_c))));
     idx += 1;
     let c1 = nn::conv2d(&p_model / idx.to_string(), channels, out_features, 7, Default::default());
     layers.push(Box::new(c1));
@@ -85,7 +119,7 @@ fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64
     }
     for _ in 0..num_residual_blocks {
         let current_path = &p_model / idx.to_string();
-        let res = capture::ResidualBlock::new(&current_path, in_features);
+        let res = ResidualBlock::new(&current_path, in_features);
         layers.push(Box::new(res));
         idx += 1;
     }
@@ -108,7 +142,7 @@ fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64
         idx += 1;
         in_features = out_features_next;
     }
-    layers.push(Box::new(nn::func_t(move |xs, _| capture::reflection_pad(xs, pad_c))));
+    layers.push(Box::new(nn::func_t(move |xs, _| reflection_pad(xs, pad_c))));
     idx += 1;
     let c_final = nn::conv2d(&p_model / idx.to_string(), in_features, channels, 7, Default::default());
     layers.push(Box::new(c_final));
@@ -126,8 +160,29 @@ fn App() -> Element {
         let device = Device::cuda_if_available();
         let vs = tch::nn::VarStore::new(device);
         let model = build_resnet(&vs.root(), (3, 256, 256), 9);
+        let preprocess = Box::new(move |input: Tensor| -> Tensor {
+            let input = tch::vision::image::resize(&input, 256, 256)
+                .unwrap()
+                .to_kind(Kind::Float)
+                .to_device(device);
+            let input = (input / 255.0 - 0.5) / 0.5;
+            input.unsqueeze(0)
+        });
+
+        let postprocess = Box::new(move |output: Tensor| -> anyhow::Result<Vec<u8>> {
+            let output = (output.squeeze() * 0.5 + 0.5) * 255.0;
+            let output = output.clamp(0.0, 255.0).to_kind(Kind::Uint8).to_device(Device::Cpu);
+            
+            let output_hwc = output.permute(&[1, 2, 0]);
+            let flat_tensor = output_hwc.flatten(0, -1);
+            
+            let flat_data: Vec<u8> = flat_tensor.try_into()?;
+            Ok(flat_data)
+        });
+
+        let output_size = (256, 256);
         
-        let cap = match Cap::new((config.capture.device_idx)(), (1280, 720), capture::Model {layers: model, vs, device: device}, "G_AB.safetensors".to_string()) {
+        let cap = match Cap::new((config.capture.device_idx)(), (1280, 720), capture::Model {layers: model, vs, device: device, preprocess, postprocess, output_size}, "G_AB.safetensors".to_string()) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("無法初始化攝影機或模型: {:?}", e);

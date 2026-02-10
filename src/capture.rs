@@ -11,44 +11,14 @@ use v4l::io::traits::CaptureStream;
 use v4l::prelude::*;
 use v4l::video::Capture;
 
-#[derive(Debug)]
-pub struct ResidualBlock {
-    conv1: nn::Conv2D,
-    conv2: nn::Conv2D,
-}
-
-impl ResidualBlock {
-    pub fn new(p: &Path, dim: i64) -> Self {
-        let p_block = p / "block";
-        let cfg = ConvConfig { padding: 0, ..Default::default() };
-        ResidualBlock {
-            conv1: nn::conv2d(&p_block / "1", dim, dim, 3, cfg),
-            conv2: nn::conv2d(&p_block / "5", dim, dim, 3, cfg),
-        }
-    }
-}
-
-pub fn reflection_pad(xs: &Tensor, padding: i64) -> Tensor {
-    xs.reflection_pad2d(&[padding, padding, padding, padding])
-}
-
-impl ModuleT for ResidualBlock {
-    fn forward_t(&self, xs: &Tensor, _train: bool) -> Tensor {
-        let out = reflection_pad(xs, 1)
-            .apply(&self.conv1)
-            .instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false)
-            .relu();
-        let out = reflection_pad(&out, 1)
-            .apply(&self.conv2)
-            .instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false);
-        xs + out
-    }
-}
 
 pub struct Model {
     pub layers: Vec<Box<dyn ModuleT>>,
     pub vs: nn::VarStore,
     pub device: Device,
+    pub preprocess: Box<dyn Fn(Tensor) -> Tensor + Send + Sync>,
+    pub postprocess: Box<dyn Fn(Tensor) -> anyhow::Result<Vec<u8>> + Send + Sync>,
+    pub output_size: (u32, u32)
 }
 
 impl Model {
@@ -120,25 +90,15 @@ impl Cap {
                     .reshape(&[height, width, 3])
                     .permute(&[2, 0, 1]);
 
-                let input = tch::vision::image::resize(&input_tensor, 256, 256)?
-                    .to_kind(Kind::Float)
-                    .to_device(self.model.device);
-                
-                let input = (input / 255.0 - 0.5) / 0.5;
-                let input = input.unsqueeze(0);
+                let input = (self.model.preprocess)(input_tensor);
+
                 let mut model_latency_start = time::Instant::now();
                 let output = tch::no_grad(|| self.model.forward_t(&input, false));
                 model_latency = model_latency_start.elapsed().as_millis() as f64;
 
-                let output = (output.squeeze() * 0.5 + 0.5) * 255.0;
-                let output = output.clamp(0.0, 255.0).to_kind(Kind::Uint8).to_device(Device::Cpu);
-                
-                let output_hwc = output.permute(&[1, 2, 0]);
+                let flat_data = (self.model.postprocess)(output)?;
 
-                let flat_tensor = output_hwc.flatten(0, -1);
-                let flat_data: Vec<u8> = flat_tensor.try_into()?;
-
-                let out_buffer = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(256, 256, flat_data)
+                let out_buffer = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(self.model.output_size.0, self.model.output_size.1, flat_data)
                     .context("建立影像緩衝失敗")?;
                 
                 let mut cursor = Cursor::new(Vec::new());

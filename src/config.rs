@@ -8,12 +8,14 @@ pub fn init_config_state(config_path: String) {
     let path_for_effect = config_path.clone();
     use_effect(move || {
         let device_idx = config.capture.device_idx.read();
-        let size = config.capture.size.read();
+        let resolution = config.capture.resolution.read();
+        let crop_coords = config.capture.crop_coords.read();
         let dual_display = config.view.home.dual_display.read();
         let data = ConfigData {
             capture: CaptureData {
                 device_idx: *device_idx,
-                size: *size
+                resolution: *resolution,
+                crop_coords: *crop_coords
             },
             view: ViewData { home: HomeData { dual_display: *dual_display }, 
                 settings: SettingsData {  }, information: InformationData {  }, 
@@ -54,7 +56,7 @@ impl Config {
     pub fn new(path: &str) -> Self {
         let data: ConfigData = read_toml(path);
         Self {
-            capture: Capture { device_idx: Signal::new(data.capture.device_idx), size: Signal::new(data.capture.size) },
+            capture: Capture { device_idx: Signal::new(data.capture.device_idx), resolution: Signal::new(data.capture.resolution), crop_coords: Signal::new(data.capture.crop_coords) },
             view: View { home: Home { dual_display: Signal::new(data.view.home.dual_display) }, 
                 settings: Settings {  }, 
                 information: Information {  }, 
@@ -129,10 +131,12 @@ struct ViewData {
 #[derive(Clone, Copy)]
 pub struct Capture {
     pub device_idx: Signal<usize>,
-    pub size: Signal<(u32, u32)>
+    pub resolution: Signal<(u32, u32)>,
+    pub crop_coords: Signal<((i64, i64), (i64, i64))>
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct CaptureData {
     device_idx: usize,
-    size: (u32, u32)
+    resolution: (u32, u32),
+    crop_coords: ((i64, i64), (i64, i64))
 }

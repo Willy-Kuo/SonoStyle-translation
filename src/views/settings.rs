@@ -33,6 +33,7 @@ pub fn Settings() -> Element {
 
     let mut cap_status = use_context::<globals::Cap>();
     let mut config = use_context::<config::Config>();
+    let mut temp_crop_coords = use_signal(|| (config.capture.crop_coords)());
 
     rsx! {
         div {
@@ -50,7 +51,7 @@ pub fn Settings() -> Element {
                         value: "{config.capture.device_idx}",
                         onchange: move |evt| {
                             config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
-                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), size: (config.capture.size)()});
+                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), size: (config.capture.resolution)()});
                         },
                         for device in devices.read().iter(){
                             option { 
@@ -85,6 +86,80 @@ pub fn Settings() -> Element {
                     //         }
                     //     }
                     // }
+                }
+                p { "Crop Area" }
+                div {
+                    style: "display: flex; gap: 15px; align-items: stretch;",
+
+                    div {
+                        style: "display: flex; flex-direction: column; gap: 10px; padding: 10px; border: 1px solid #555; border-radius: 4px;",
+                        
+                        div {
+                            style: "display: flex; gap: 10px; align-items: center;",
+                            span { style: "width: 60px; font-size: 0.8em;", "TL(x1, y1):" }
+                            input {
+                                r#type: "number",
+                                style: "width: 70px; padding: 5px;",
+                                placeholder: "x1",
+                                value: "{(temp_crop_coords)().0.0}",
+                                oninput: move |evt| {
+                                    if let Ok(val) = evt.value().parse::<i64>() {
+                                        temp_crop_coords.write().0.0 = val;
+                                    }
+                                }
+                            }
+                            input {
+                                r#type: "number",
+                                style: "width: 70px; padding: 5px;",
+                                placeholder: "y1",
+                                value: "{(temp_crop_coords)().0.1}",
+                                oninput: move |evt| {
+                                    if let Ok(val) = evt.value().parse::<i64>() {
+                                        temp_crop_coords.write().0.1 = val;
+                                    }
+                                }
+                            }
+                        }
+
+                        div {
+                            style: "display: flex; gap: 10px; align-items: center;",
+                            span { style: "width: 62px; font-size: 0.8em;", "BR(x2, y2):" }
+                            input {
+                                r#type: "number",
+                                style: "width: 70px; padding: 5px;",
+                                placeholder: "x2",
+                                value: "{(temp_crop_coords)().1.0}",
+                                oninput: move |evt| {
+                                    if let Ok(val) = evt.value().parse::<i64>() {
+                                        temp_crop_coords.write().1.0 = val;
+                                    }
+                                }
+                            }
+                            input {
+                                r#type: "number",
+                                style: "width: 70px; padding: 5px;",
+                                placeholder: "y2",
+                                value: "{(temp_crop_coords)().1.1}",
+                                oninput: move |evt| {
+                                    if let Ok(val) = evt.value().parse::<i64>() {
+                                        temp_crop_coords.write().1.1 = val;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    button {
+                        style: "padding: 0 20px; background-color: #000000; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;",
+                        onclick: move |_| {
+                            let new_coords = (temp_crop_coords)();
+                            
+                            config.capture.crop_coords.set(new_coords);
+                            
+                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCrop(new_coords));
+                        },
+                        "Apply"
+                    }
                 }
             }
         }

@@ -44,10 +44,13 @@ pub enum CapMsg {
 pub enum CapCommand {
     UpdateModel(Model),
     UpdateDevice {device_idx: usize, size: (u32, u32)},
+    UpdateCrop(((i64, i64), (i64, i64)))
 }
 
 pub struct Cap {
     device: Option<v4l::Device>,
+    resolution: (u32, u32),
+    crop_coords: ((i64, i64), (i64, i64)),
     pub model: Model,
     safetensors: String
 }
@@ -56,18 +59,19 @@ impl Cap {
     pub fn new(model: Model, safetensors: String) -> anyhow::Result<Self> {
         let config = use_context::<config::Config>();
         let device_idx = (config.capture.device_idx)();
-        let size = (config.capture.size)();
+        let resolution = (config.capture.resolution)();
+        let crop_coords = (config.capture.crop_coords)();
         let dev = v4l::Device::new(device_idx)
             .context(format!("無法開啟裝置 index {}", device_idx))?;
 
         if let Ok(mut fmt) = dev.format() {
-            fmt.width = size.0;
-            fmt.height = size.1;
+            fmt.width = resolution.0;
+            fmt.height = resolution.1;
             fmt.fourcc = v4l::FourCC::new(b"MJPG");
             let _ = dev.set_format(&fmt)?;
         }
 
-        Ok(Cap { device: Some(dev), model, safetensors })
+        Ok(Cap { device: Some(dev), resolution, crop_coords, model, safetensors })
     }
 
     fn update_device(&self, device_idx: usize, size: (u32, u32)) -> anyhow::Result<v4l::Device> {
@@ -92,6 +96,13 @@ impl Cap {
         } else {
             let _ = tx.send(CapMsg::Error(format!("警告：找不到 {}，使用隨機權重。", &self.safetensors)));
         }
+    }
+
+    fn crop_tensor(&self, img: Tensor, coord_1: (i64, i64), coord_2: (i64, i64)) -> Tensor{
+        let (x1, y1) = coord_1;
+        let (x2, y2) = coord_2;
+        img.slice(1, y1, y2, 1)
+            .slice(2, x1, x2, 1)
     }
 
     pub fn run(
@@ -136,6 +147,9 @@ impl Cap {
                                 continue;
                             }
                         }
+                    },
+                    CapCommand::UpdateCrop(coords) => {
+                        self.crop_coords = coords;
                     }
                 }
             }
@@ -161,13 +175,13 @@ impl Cap {
 
                 let (frame_data, _) = stream.next()?;
                 
-                if let Ok(decoded_img) = image::load_from_memory_with_format(frame_data, ImageFormat::Jpeg) {
-                    let rgb_img = decoded_img.to_rgb8();
-                    let (width, height) = (rgb_img.width() as i64, rgb_img.height() as i64);
+                if let Ok(rgb_img) = turbojpeg::decompress(frame_data, turbojpeg::PixelFormat::RGB) {
+                    let (width, height) = (rgb_img.width as i64, rgb_img.height as i64);
                     
-                    let input_tensor = Tensor::from_slice(&rgb_img.into_raw())
+                    let mut input_tensor = Tensor::from_slice(&rgb_img.pixels)
                         .reshape(&[height, width, 3])
                         .permute(&[2, 0, 1]);
+                    input_tensor = self.crop_tensor(input_tensor, self.crop_coords.0, self.crop_coords.1);
 
                     let input = (self.model.preprocess)(input_tensor);
 

@@ -1,8 +1,18 @@
 [capture]
 device_idx = 0
-size = [
+resolution = [
     1280,
     720,
+]
+crop_coords = [
+    [
+    0,
+    0,
+],
+    [
+    1280,
+    720,
+],
 ]
 
 [view.home]

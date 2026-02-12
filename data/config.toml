@@ -1,5 +1,9 @@
 [capture]
 device_idx = 0
+size = [
+    1280,
+    720,
+]
 
 [view.home]
 dual_display = false
@@ -8,4 +12,6 @@ dual_display = false
 
 [view.information]
 
-[view.model]
+[view.models]
+
+[model]

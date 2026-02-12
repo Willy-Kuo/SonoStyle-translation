@@ -1,6 +1,7 @@
 use anyhow::Context;
 use base64::{engine::general_purpose, Engine as _};
 use image::ImageFormat;
+use tokio::stream;
 use std::{io::Cursor, thread, time};
 use std::string::String;
 use tch::{
@@ -10,6 +11,9 @@ use tch::{
 use v4l::io::traits::CaptureStream;
 use v4l::prelude::*;
 use v4l::video::Capture;
+use dioxus::prelude::*;
+
+use crate::config;
 
 
 pub struct Model {
@@ -37,14 +41,36 @@ pub enum CapMsg {
     Status {fps: i32, latency: f64, model_latency: f64}
 }
 
+pub enum CapCommand {
+    UpdateModel(Model),
+    UpdateDevice {device_idx: usize, size: (u32, u32)},
+}
+
 pub struct Cap {
-    device: v4l::Device,
+    device: Option<v4l::Device>,
     pub model: Model,
     safetensors: String
 }
 
 impl Cap {
-    pub fn new(device_idx: usize, size: (u32, u32), model: Model, safetensors: String) -> anyhow::Result<Self> {
+    pub fn new(model: Model, safetensors: String) -> anyhow::Result<Self> {
+        let config = use_context::<config::Config>();
+        let device_idx = (config.capture.device_idx)();
+        let size = (config.capture.size)();
+        let dev = v4l::Device::new(device_idx)
+            .context(format!("無法開啟裝置 index {}", device_idx))?;
+
+        if let Ok(mut fmt) = dev.format() {
+            fmt.width = size.0;
+            fmt.height = size.1;
+            fmt.fourcc = v4l::FourCC::new(b"MJPG");
+            let _ = dev.set_format(&fmt)?;
+        }
+
+        Ok(Cap { device: Some(dev), model, safetensors })
+    }
+
+    fn update_device(&self, device_idx: usize, size: (u32, u32)) -> anyhow::Result<v4l::Device> {
         let dev = v4l::Device::new(device_idx)
             .context(format!("無法開啟裝置 index {}", device_idx))?;
 
@@ -53,17 +79,10 @@ impl Cap {
         fmt.height = size.1;
         fmt.fourcc = v4l::FourCC::new(b"MJPG");
         dev.set_format(&fmt)?;
-
-        Ok(Cap { device: dev, model, safetensors })
+        Ok(dev)
     }
 
-    pub fn run(self, tx: tokio::sync::mpsc::UnboundedSender<CapMsg>) {
-        thread::spawn(move || {
-            let _ = self.run_loop(tx);
-        });
-    }
-    fn run_loop(&self, tx: tokio::sync::mpsc::UnboundedSender<CapMsg>) -> anyhow::Result<()> {
-        let mut stream = MmapStream::with_buffers(&self.device, v4l::buffer::Type::VideoCapture, 4)?;
+    fn load_model(&self, tx: &tokio::sync::mpsc::UnboundedSender<CapMsg>) {
         if let Ok(safetensors) = Tensor::read_safetensors(&self.safetensors) {
             for (name, mut tensor) in self.model.vs.variables() {
                 if let Some((_, loaded)) = safetensors.iter().find(|(k, _)| k == &name) {
@@ -73,49 +92,110 @@ impl Cap {
         } else {
             let _ = tx.send(CapMsg::Error(format!("警告：找不到 {}，使用隨機權重。", &self.safetensors)));
         }
+    }
+
+    pub fn run(
+        mut self,
+        tx: tokio::sync::mpsc::UnboundedSender<CapMsg>,
+        mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>
+    ) {
+        thread::spawn(move || {
+            let _ = self.run_loop(tx, cmd_rx);
+        });
+    }
+
+    fn run_loop(
+        &mut self,
+        tx: tokio::sync::mpsc::UnboundedSender<CapMsg>,
+        mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>
+    ) -> anyhow::Result<()> {
+        let mut stream_opt: Option<MmapStream> = None;
+
+        self.load_model(&tx);
 
         let mut last_instant = time::Instant::now();
         let mut fps_count = 0;
         let mut model_latency: f64 = 0.0;
 
         loop {
-            let mut frame_latency_start = time::Instant::now();
-            let (frame_data, _) = stream.next()?;
-            
-            if let Ok(decoded_img) = image::load_from_memory_with_format(frame_data, ImageFormat::Jpeg) {
-                let rgb_img = decoded_img.to_rgb8();
-                let (width, height) = (rgb_img.width() as i64, rgb_img.height() as i64);
-                
-                let input_tensor = Tensor::from_slice(&rgb_img.into_raw())
-                    .reshape(&[height, width, 3])
-                    .permute(&[2, 0, 1]);
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                match cmd {
+                    CapCommand::UpdateModel(new_model) => {
+                        self.model = new_model;
+                        self.load_model(&tx);
+                    },
+                    CapCommand::UpdateDevice {device_idx, size} => {
+                        stream_opt = None;
 
-                let input = (self.model.preprocess)(input_tensor);
-
-                let mut model_latency_start = time::Instant::now();
-                let output = tch::no_grad(|| self.model.forward_t(&input, false));
-                model_latency = model_latency_start.elapsed().as_millis() as f64;
-
-                let flat_data = (self.model.postprocess)(output)?;
-
-                let out_buffer = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(self.model.output_size.0, self.model.output_size.1, flat_data)
-                    .context("建立影像緩衝失敗")?;
-                
-                let mut cursor = Cursor::new(Vec::new());
-                image::DynamicImage::ImageRgb8(out_buffer).write_to(&mut cursor, ImageFormat::Jpeg)?;
-
-                let b64 = general_purpose::STANDARD.encode(cursor.get_ref());
-                
-                if tx.send(CapMsg::Frame(format!("data:image/jpeg;base64,{}", b64))).is_err() {
-                    break;
+                        match self.update_device(device_idx, size) {
+                            Ok(dev) => {
+                                self.device = Some(dev);
+                            },
+                            Err(e) => {
+                                self.device = None;
+                                continue;
+                            }
+                        }
+                    }
                 }
             }
-            fps_count += 1;
+
+            if stream_opt.is_none() {
+                if let Some(device) = &self.device {
+                    match MmapStream::with_buffers(device, v4l::buffer::Type::VideoCapture, 4) {
+                        Ok(s) => {
+                            stream_opt = Some(s);
+                        },
+                        Err(e) => {
+                            thread::sleep(time::Duration::from_secs(1));
+                        }
+                    }
+                } else {
+                    thread::sleep(time::Duration::from_secs(1));
+                    continue;
+                }
+            }
             
-            if last_instant.elapsed().as_millis() > 1000 {
-                let _ = tx.send(CapMsg::Status { fps: fps_count, latency: frame_latency_start.elapsed().as_millis() as f64, model_latency: model_latency });
-                fps_count = 0;
-                last_instant = time::Instant::now();
+            if let Some(stream) = &mut stream_opt {
+                let mut frame_latency_start = time::Instant::now();
+
+                let (frame_data, _) = stream.next()?;
+                
+                if let Ok(decoded_img) = image::load_from_memory_with_format(frame_data, ImageFormat::Jpeg) {
+                    let rgb_img = decoded_img.to_rgb8();
+                    let (width, height) = (rgb_img.width() as i64, rgb_img.height() as i64);
+                    
+                    let input_tensor = Tensor::from_slice(&rgb_img.into_raw())
+                        .reshape(&[height, width, 3])
+                        .permute(&[2, 0, 1]);
+
+                    let input = (self.model.preprocess)(input_tensor);
+
+                    let mut model_latency_start = time::Instant::now();
+                    let output = tch::no_grad(|| self.model.forward_t(&input, false));
+                    model_latency = model_latency_start.elapsed().as_millis() as f64;
+
+                    let flat_data = (self.model.postprocess)(output)?;
+
+                    let out_buffer = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(self.model.output_size.0, self.model.output_size.1, flat_data)
+                        .context("建立影像緩衝失敗")?;
+                    
+                    let mut cursor = Cursor::new(Vec::new());
+                    image::DynamicImage::ImageRgb8(out_buffer).write_to(&mut cursor, ImageFormat::Jpeg)?;
+
+                    let b64 = general_purpose::STANDARD.encode(cursor.get_ref());
+                    
+                    if tx.send(CapMsg::Frame(format!("data:image/jpeg;base64,{}", b64))).is_err() {
+                        break;
+                    }
+                }
+                fps_count += 1;
+                
+                if last_instant.elapsed().as_millis() > 1000 {
+                    let _ = tx.send(CapMsg::Status { fps: fps_count, latency: frame_latency_start.elapsed().as_millis() as f64, model_latency: model_latency });
+                    fps_count = 0;
+                    last_instant = time::Instant::now();
+                }
             }
         }
         Ok(())

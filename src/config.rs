@@ -8,15 +8,18 @@ pub fn init_config_state(config_path: String) {
     let path_for_effect = config_path.clone();
     use_effect(move || {
         let device_idx = config.capture.device_idx.read();
+        let size = config.capture.size.read();
         let dual_display = config.view.home.dual_display.read();
         let data = ConfigData {
             capture: CaptureData {
-                device_idx: *device_idx
+                device_idx: *device_idx,
+                size: *size
             },
             view: ViewData { home: HomeData { dual_display: *dual_display }, 
                 settings: SettingsData {  }, information: InformationData {  }, 
-                model: ModelData {  } 
-            }
+                models: ModelsData {  } 
+            },
+            model: ModelData {  }
         };
 
         let _ = write_toml(&path_for_effect, &data);
@@ -37,23 +40,27 @@ pub fn write_toml<T: Serialize>(path: &str, content: &T) {
 #[derive(Clone, Copy)]
 pub struct Config {
     pub capture: Capture,
-    pub view: View
+    pub view: View,
+    pub model: Model
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ConfigData {
     pub capture: CaptureData,
-    pub view: ViewData
+    pub view: ViewData,
+    pub model: ModelData
 }
 
 impl Config {
     pub fn new(path: &str) -> Self {
         let data: ConfigData = read_toml(path);
         Self {
-            capture: Capture { device_idx: Signal::new(data.capture.device_idx) },
+            capture: Capture { device_idx: Signal::new(data.capture.device_idx), size: Signal::new(data.capture.size) },
             view: View { home: Home { dual_display: Signal::new(data.view.home.dual_display) }, 
                 settings: Settings {  }, 
                 information: Information {  }, 
-                model: Model {  } 
+                models: Models {  } 
+            },
+            model: Model {
             }
         }
     }
@@ -65,6 +72,15 @@ pub struct Model {
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ModelData {
+
+}
+
+#[derive(Clone, Copy)]
+pub struct Models {
+
+}
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct ModelsData {
 
 }
 
@@ -100,21 +116,23 @@ pub struct View {
     pub home: Home,
     pub settings: Settings,
     pub information: Information,
-    pub model: Model
+    pub models: Models
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ViewData {
     home: HomeData,
     settings: SettingsData,
     information: InformationData,
-    model: ModelData
+    models: ModelsData
 }
 
 #[derive(Clone, Copy)]
 pub struct Capture {
     pub device_idx: Signal<usize>,
+    pub size: Signal<(u32, u32)>
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct CaptureData {
     device_idx: usize,
+    size: (u32, u32)
 }

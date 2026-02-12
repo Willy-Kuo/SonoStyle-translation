@@ -1,4 +1,6 @@
 use dioxus::prelude::*;
+use tokio::sync::mpsc;
+use crate::capture;
 
 pub fn init_global_state(){
     let cap = Cap::new();
@@ -13,6 +15,7 @@ pub struct Cap {
     pub fps: Signal<i32>,
     pub latency: Signal<f64>,
     pub model_latency: Signal<f64>,
+    pub cmd_tx: Signal<mpsc::UnboundedSender<capture::CapCommand>>
 }
 
 impl Cap {
@@ -22,6 +25,7 @@ impl Cap {
             fps: Signal::new(0),
             latency: Signal::new(0.0),
             model_latency: Signal::new(0.0),
+            cmd_tx: Signal::new(mpsc::unbounded_channel::<capture::CapCommand>().0)
         }
     }
 }

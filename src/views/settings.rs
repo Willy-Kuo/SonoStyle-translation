@@ -3,6 +3,7 @@ use v4l::context;
 use crate::Route;
 use crate::globals;
 use crate::config;
+use crate::capture;
 use tokio::time::sleep;
 use std::time;
 use crate::components::*;
@@ -48,7 +49,8 @@ pub fn Settings() -> Element {
                     select {
                         value: "{config.capture.device_idx}",
                         onchange: move |evt| {
-                            config.capture.device_idx.set(evt.value().parse::<usize>().expect(""))
+                            config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
+                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), size: (config.capture.size)()});
                         },
                         for device in devices.read().iter(){
                             option { 

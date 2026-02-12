@@ -157,6 +157,7 @@ fn App() -> Element {
 
     use_future(move || async move {
         let config = use_context::<config::Config>();
+        let mut cap_status = use_context::<globals::Cap>();
         let device = Device::cuda_if_available();
         let vs = tch::nn::VarStore::new(device);
         let model = build_resnet(&vs.root(), (3, 256, 256), 9);
@@ -182,16 +183,18 @@ fn App() -> Element {
 
         let output_size = (256, 256);
         
-        let cap = match Cap::new((config.capture.device_idx)(), (1280, 720), capture::Model {layers: model, vs, device: device, preprocess, postprocess, output_size}, "G_AB.safetensors".to_string()) {
+        let cap = match Cap::new(capture::Model {layers: model, vs, device: device, preprocess, postprocess, output_size}, "G_AB.safetensors".to_string()) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("無法初始化攝影機或模型: {:?}", e);
                 return;
             }
         };
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<capture::CapCommand>();
         let (tx, mut rx) = mpsc::unbounded_channel::<capture::CapMsg>();
-        
-        cap.run(tx);
+        cap_status.cmd_tx.set(cmd_tx);
+
+        cap.run(tx, cmd_rx);
 
         let mut status = use_context::<globals::Cap>();
         while let Some(msg) = rx.recv().await {

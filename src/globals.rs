@@ -11,7 +11,8 @@ pub fn init_global_state(){
 
 #[derive(Clone, Copy)]
 pub struct Cap {
-    pub image_src: Signal<String>,
+    pub predicted_image_src: Signal<String>,
+    pub original_image_src: Signal<String>,
     pub fps: Signal<i32>,
     pub latency: Signal<f64>,
     pub model_latency: Signal<f64>,
@@ -21,7 +22,8 @@ pub struct Cap {
 impl Cap {
     pub fn new() -> Self{
         Self {
-            image_src: Signal::new("data:image/png;base64,".to_string()),
+            predicted_image_src: Signal::new("data:image/png;base64,".to_string()),
+            original_image_src: Signal::new("data:image/png;base64,".to_string()),
             fps: Signal::new(0),
             latency: Signal::new(0.0),
             model_latency: Signal::new(0.0),

@@ -36,7 +36,7 @@ pub fn Home() -> Element {
                 
                 if (config.view.home.dual_display)() {
                     img {
-                        src: "{cap_status.image_src}",
+                        src: "{cap_status.original_image_src}",
                         style: "
                             flex: 1;
                             width: 50%;
@@ -47,7 +47,7 @@ pub fn Home() -> Element {
                         "
                     }
                     img {
-                        src: "{cap_status.image_src}",
+                        src: "{cap_status.predicted_image_src}",
                         style: "
                             flex: 1; 
                             width: 50%;
@@ -59,7 +59,7 @@ pub fn Home() -> Element {
                     }
                 } else {
                     img {
-                        src: "{cap_status.image_src}",
+                        src: "{cap_status.predicted_image_src}",
                         style: "
                             max-width: 90%; 
                             max-height: 90%; 

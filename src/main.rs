@@ -170,15 +170,8 @@ fn App() -> Element {
             input.unsqueeze(0)
         });
 
-        let postprocess = Box::new(move |output: Tensor| -> anyhow::Result<Vec<u8>> {
-            let output = (output.squeeze() * 0.5 + 0.5) * 255.0;
-            let output = output.clamp(0.0, 255.0).to_kind(Kind::Uint8).to_device(Device::Cpu);
-            
-            let output_hwc = output.permute(&[1, 2, 0]);
-            let flat_tensor = output_hwc.flatten(0, -1);
-            
-            let flat_data: Vec<u8> = flat_tensor.try_into()?;
-            Ok(flat_data)
+        let postprocess = Box::new(move |output: Tensor| -> anyhow::Result<Tensor> {
+            Ok(output)
         });
 
         let output_size = (256, 256);
@@ -199,7 +192,10 @@ fn App() -> Element {
         let mut status = use_context::<globals::Cap>();
         while let Some(msg) = rx.recv().await {
             match msg {
-                capture::CapMsg::Frame(b64) => status.image_src.set(b64),
+                capture::CapMsg::Frame(b64, b64_original) => {
+                    status.predicted_image_src.set(b64);
+                    status.original_image_src.set(b64_original);
+                },
                 capture::CapMsg::Error(err) => println!("Capture error: {}", err),
                 capture::CapMsg::Status { fps, latency, model_latency } => {
                     status.fps.set(fps);

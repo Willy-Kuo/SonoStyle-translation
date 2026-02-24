@@ -21,7 +21,7 @@ pub struct Model {
     pub vs: nn::VarStore,
     pub device: Device,
     pub preprocess: Box<dyn Fn(Tensor) -> Tensor + Send + Sync>,
-    pub postprocess: Box<dyn Fn(Tensor) -> anyhow::Result<Vec<u8>> + Send + Sync>,
+    pub postprocess: Box<dyn Fn(Tensor) -> anyhow::Result<Tensor> + Send + Sync>,
     pub output_size: (u32, u32)
 }
 
@@ -36,7 +36,7 @@ impl Model {
 }
 
 pub enum CapMsg {
-    Frame(String),
+    Frame(String, String),
     Error(String),
     Status {fps: i32, latency: f64, model_latency: f64}
 }
@@ -98,7 +98,7 @@ impl Cap {
         }
     }
 
-    fn crop_tensor(&self, img: Tensor, coord_1: (i64, i64), coord_2: (i64, i64)) -> Tensor{
+    fn crop_tensor(&self, img: Tensor, coord_1: (i64, i64), coord_2: (i64, i64)) -> Tensor {
         let (x1, y1) = coord_1;
         let (x2, y2) = coord_2;
         img.slice(1, y1, y2, 1)
@@ -189,17 +189,29 @@ impl Cap {
                     let output = tch::no_grad(|| self.model.forward_t(&input, false));
                     model_latency = model_latency_start.elapsed().as_millis() as f64;
 
-                    let flat_data = (self.model.postprocess)(output)?;
-
-                    let out_buffer = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(self.model.output_size.0, self.model.output_size.1, flat_data)
-                        .context("建立影像緩衝失敗")?;
+                    let output = (self.model.postprocess)(output)?;
+                    let output = (output.squeeze() * 0.5 + 0.5) * 255.0;
+                    let output = output.clamp(0.0, 255.0).to_kind(Kind::Uint8);
+                    let (predicted_c, predicted_h, predicted_w) = output.size3().unwrap();
                     
-                    let mut cursor = Cursor::new(Vec::new());
-                    image::DynamicImage::ImageRgb8(out_buffer).write_to(&mut cursor, ImageFormat::Jpeg)?;
-
-                    let b64 = general_purpose::STANDARD.encode(cursor.get_ref());
+                    let output_hwc = output.permute(&[1, 2, 0]).contiguous();
+                    let cpu_tensor = output_hwc.to_device(Device::Cpu);
                     
-                    if tx.send(CapMsg::Frame(format!("data:image/jpeg;base64,{}", b64))).is_err() {
+                    let num_bytes = (predicted_h * predicted_w * 3) as usize;
+                    let mut flat_data = vec![0u8; num_bytes];
+                    cpu_tensor.copy_data(&mut flat_data, num_bytes);
+
+                    let jpeg_data = turbojpeg::compress(turbojpeg::Image {
+                        pixels: &flat_data,
+                        width: predicted_w as usize,
+                        pitch: 3 * (predicted_w as usize),
+                        height: predicted_h as usize,
+                        format: turbojpeg::PixelFormat::RGB,
+                    }, 85, turbojpeg::Subsamp::Sub2x2)?;
+                    let b64 = general_purpose::STANDARD.encode(&jpeg_data);
+                    let b64_original = general_purpose::STANDARD.encode(frame_data);
+                    
+                    if tx.send(CapMsg::Frame(format!("data:image/jpeg;base64,{}", b64), format!("data:image/jpeg;base64,{}", b64_original))).is_err() {
                         break;
                     }
                 }

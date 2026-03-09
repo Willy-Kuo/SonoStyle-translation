@@ -1,5 +1,8 @@
 use dioxus::prelude::*;
-use v4l::context;
+use v4l::{
+    context,
+    video::Capture
+};
 use crate::Route;
 use crate::globals;
 use crate::config;
@@ -21,6 +24,12 @@ pub fn Settings() -> Element {
     };
 
     let mut devices = use_signal(|| vec![]);
+    let mut supported_formats = use_signal(|| Vec::<String>::new());
+    let mut current_format = use_signal(|| String::new());
+
+    let mut cap_status = use_context::<globals::Cap>();
+    let mut config = use_context::<config::Config>();
+    let mut temp_crop_coords = use_signal(|| (config.capture.crop_coords)());
 
     use_hook(|| {
         spawn(async move {
@@ -31,9 +40,17 @@ pub fn Settings() -> Element {
         })
     });
 
-    let mut cap_status = use_context::<globals::Cap>();
-    let mut config = use_context::<config::Config>();
-    let mut temp_crop_coords = use_signal(|| (config.capture.crop_coords)());
+    use_effect(move || {
+        if let Ok(dev) = v4l::Device::new((config.capture.device_idx)()) {
+            if let Ok(fmts) = dev.enum_formats() {
+                let fmt_strings = fmts.into_iter().map(|f| f.fourcc.to_string()).collect();
+                supported_formats.set(fmt_strings);
+                if let Ok(fmt) = dev.format() {
+                    current_format.set(fmt.fourcc.to_string());
+                }
+            }
+        }
+    });
 
     rsx! {
         div {
@@ -51,12 +68,36 @@ pub fn Settings() -> Element {
                         value: "{config.capture.device_idx}",
                         onchange: move |evt| {
                             config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
-                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), size: (config.capture.resolution)()});
+                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), resolution: (config.capture.resolution)()});
                         },
                         for device in devices.read().iter(){
                             option { 
                                 value: device.index(),
                                 "{device.index()} - {device.name().unwrap_or_default()}"
+                            }
+                        }
+                    }
+                }
+                p {
+                    "Pixel Format"
+                    select {
+                        value: "{current_format}",
+                        onchange: move |evt| {
+                            let mut format_arr = [0u8; 4];
+                            let bytes = evt.value();
+                            let len = bytes.len().min(4);
+                            format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+
+                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt { 
+                                image_format: format_arr, 
+                                resolution: (config.capture.resolution)() 
+                            });
+                            current_format.set(bytes);
+                        },
+                        for fmt_str in supported_formats.read().iter() {
+                            option { 
+                                value: "{fmt_str}",
+                                "{fmt_str}"
                             }
                         }
                     }

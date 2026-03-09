@@ -1,6 +1,5 @@
 use anyhow::Context;
 use base64::{engine::general_purpose, Engine as _};
-use image::ImageFormat;
 use tokio::stream;
 use std::{io::Cursor, thread, time};
 use std::string::String;
@@ -10,8 +9,12 @@ use tch::{
 };
 use v4l::io::traits::CaptureStream;
 use v4l::prelude::*;
-use v4l::video::Capture;
+use v4l::video::{Capture};
 use dioxus::prelude::*;
+use yuvutils_rs::{YuvPackedImage, YuvRange, YuvStandardMatrix, yuyv422_to_rgb};
+use ndarray::{
+    Array3, ArrayView, ArrayView3, Ix3, s
+};
 
 use crate::config;
 
@@ -43,14 +46,61 @@ pub enum CapMsg {
 
 pub enum CapCommand {
     UpdateModel(Model),
-    UpdateDevice {device_idx: usize, size: (u32, u32)},
-    UpdateCrop(((i64, i64), (i64, i64)))
+    UpdateDevice {device_idx: usize, resolution: (u32, u32)},
+    UpdateCrop(((i64, i64), (i64, i64))),
+    UpdateCapFmt {image_format: [u8; 4], resolution: (u32, u32)}
+}
+
+struct Decompressor {
+    format: [u8; 4],
+    resolution: (u32, u32)
+}
+
+impl Decompressor {
+    pub fn new(format: [u8; 4], resolution: (u32, u32)) -> Self{
+        Self {
+            format: format,
+            resolution: resolution
+        }
+    }
+
+    pub fn decompress(&self, frame_data: &[u8]) -> anyhow::Result<Vec<u8>> {
+        match &self.format {
+            b"MJPG" => {
+                let img = turbojpeg::decompress(frame_data, turbojpeg::PixelFormat::RGB)?;
+                Ok(img.pixels)
+            },
+            b"YUYV" => {
+                let mut rgb_pixels = Vec::new();
+                let (width, height) = self.resolution;
+                rgb_pixels.resize((width * height * 3) as usize, 0);
+                let yuy_stride = width * 2;
+                let rgb_stride = width * 3;
+                let packed_image = YuvPackedImage {
+                    yuy: frame_data,
+                    yuy_stride,
+                    width,
+                    height,
+                };
+                let result = yuyv422_to_rgb(
+                    &packed_image,
+                    &mut rgb_pixels,
+                    rgb_stride,
+                    YuvRange::Full,
+                    YuvStandardMatrix::Bt601,
+                );
+                Ok(rgb_pixels)
+            },
+            _ => Err(anyhow::anyhow!(""))
+        }
+    }
 }
 
 pub struct Cap {
     device: Option<v4l::Device>,
     resolution: (u32, u32),
     crop_coords: ((i64, i64), (i64, i64)),
+    decompressor: Decompressor,
     pub model: Model,
     safetensors: String
 }
@@ -64,25 +114,39 @@ impl Cap {
         let dev = v4l::Device::new(device_idx)
             .context(format!("無法開啟裝置 index {}", device_idx))?;
 
+        let fourcc = dev.enum_formats()?[0].fourcc;
         if let Ok(mut fmt) = dev.format() {
             fmt.width = resolution.0;
             fmt.height = resolution.1;
-            fmt.fourcc = v4l::FourCC::new(b"MJPG");
+            fmt.fourcc = fourcc;
             let _ = dev.set_format(&fmt)?;
         }
 
-        Ok(Cap { device: Some(dev), resolution, crop_coords, model, safetensors })
+        let decompressor = Decompressor::new(fourcc.repr, resolution);
+
+        Ok(Cap { device: Some(dev), resolution, crop_coords, decompressor, model, safetensors })
     }
 
-    fn update_device(&self, device_idx: usize, size: (u32, u32)) -> anyhow::Result<v4l::Device> {
-        let dev = v4l::Device::new(device_idx)
-            .context(format!("無法開啟裝置 index {}", device_idx))?;
-
+    fn update_cap_fmt(&mut self, dev: &v4l::Device, image_format: [u8; 4], resolution: (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
         let mut fmt = dev.format()?;
-        fmt.width = size.0;
-        fmt.height = size.1;
-        fmt.fourcc = v4l::FourCC::new(b"MJPG");
+        fmt.width = resolution.0;
+        fmt.height = resolution.1;
+        fmt.fourcc = v4l::FourCC::new(&image_format);
         dev.set_format(&fmt)?;
+        self.resolution = resolution;
+        self.decompressor = Decompressor::new(image_format, resolution);
+        Ok(())
+    }
+
+    fn update_device(&mut self, device_idx: usize, resolution: (u32, u32)) -> anyhow::Result<v4l::Device> {
+        let mut dev = v4l::Device::new(device_idx)
+            .context(format!("無法開啟裝置 index {}", device_idx))?;
+        let fmt = dev.format()?;
+
+        let mut fourcc = [0u8; 4];
+        fourcc.copy_from_slice(&fmt.fourcc.repr);
+
+        let _ = self.update_cap_fmt(&mut dev, fourcc, resolution);
         Ok(dev)
     }
 
@@ -98,11 +162,10 @@ impl Cap {
         }
     }
 
-    fn crop_tensor(&self, img: Tensor, coord_1: (i64, i64), coord_2: (i64, i64)) -> Tensor {
-        let (x1, y1) = coord_1;
-        let (x2, y2) = coord_2;
-        img.slice(1, y1, y2, 1)
-            .slice(2, x1, x2, 1)
+    fn crop(&self, img: &ArrayView3<u8>, coord_1: (i64, i64), coord_2: (i64, i64)) -> Array3<u8> {
+        let (x1, y1) = (coord_1.0 as usize, coord_1.1 as usize);
+        let (x2, y2) = (coord_2.0 as usize, coord_2.1 as usize);
+        img.slice(s![y1..y2, x1..x2, ..]).to_owned()
     }
 
     pub fn run(
@@ -135,10 +198,10 @@ impl Cap {
                         self.model = new_model;
                         self.load_model(&tx);
                     },
-                    CapCommand::UpdateDevice {device_idx, size} => {
+                    CapCommand::UpdateDevice {device_idx, resolution} => {
                         stream_opt = None;
 
-                        match self.update_device(device_idx, size) {
+                        match self.update_device(device_idx, resolution) {
                             Ok(dev) => {
                                 self.device = Some(dev);
                             },
@@ -150,6 +213,14 @@ impl Cap {
                     },
                     CapCommand::UpdateCrop(coords) => {
                         self.crop_coords = coords;
+                    },
+                    CapCommand::UpdateCapFmt {image_format, resolution} => {
+                        stream_opt = None;
+                        if let Some(dev) = self.device.take() {
+                            let _ = self.update_cap_fmt(&dev, image_format, resolution);
+                            
+                            self.device = Some(dev);
+                        }
                     }
                 }
             }
@@ -175,13 +246,16 @@ impl Cap {
 
                 let (frame_data, _) = stream.next()?;
                 
-                if let Ok(rgb_img) = turbojpeg::decompress(frame_data, turbojpeg::PixelFormat::RGB) {
-                    let (width, height) = (rgb_img.width as i64, rgb_img.height as i64);
+                if let Ok(rgb_pixels) = self.decompressor.decompress(frame_data) {
+                    let img = ArrayView3::from_shape((self.resolution.1 as usize, self.resolution.0 as usize, 3), &rgb_pixels)?;
                     
-                    let mut input_tensor = Tensor::from_slice(&rgb_img.pixels)
+                    let cropped_array = self.crop(&img, self.crop_coords.0, self.crop_coords.1);
+                    let cropped_img = cropped_array.as_slice().unwrap();
+                    
+                    let (width, height) = (self.crop_coords.1.0 - self.crop_coords.0.0, self.crop_coords.1.1 - self.crop_coords.0.1);
+                    let mut input_tensor = Tensor::from_slice(&cropped_img)
                         .reshape(&[height, width, 3])
                         .permute(&[2, 0, 1]);
-                    input_tensor = self.crop_tensor(input_tensor, self.crop_coords.0, self.crop_coords.1);
 
                     let input = (self.model.preprocess)(input_tensor);
 
@@ -208,8 +282,17 @@ impl Cap {
                         height: predicted_h as usize,
                         format: turbojpeg::PixelFormat::RGB,
                     }, 85, turbojpeg::Subsamp::Sub2x2)?;
+
+                    let original_jpeg_data = turbojpeg::compress(turbojpeg::Image {
+                        pixels: &cropped_img,
+                        width: width as usize,
+                        pitch: 3 * (width as usize),
+                        height: height as usize,
+                        format: turbojpeg::PixelFormat::RGB,
+                    }, 85, turbojpeg::Subsamp::Sub2x2)?;
+
                     let b64 = general_purpose::STANDARD.encode(&jpeg_data);
-                    let b64_original = general_purpose::STANDARD.encode(frame_data);
+                    let b64_original = general_purpose::STANDARD.encode(&original_jpeg_data);
                     
                     if tx.send(CapMsg::Frame(format!("data:image/jpeg;base64,{}", b64), format!("data:image/jpeg;base64,{}", b64_original))).is_err() {
                         break;

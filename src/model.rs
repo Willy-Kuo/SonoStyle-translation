@@ -1,0 +1,85 @@
+use ort::{
+    init,
+    session::Session,
+    ep
+};
+use ndarray::{Array3, Array4, ArrayView3, ArrayViewD};
+
+pub struct Model {
+    pub session: Session,
+    pub model_path: String
+}
+
+impl Model {
+    pub fn new(model_path: String) -> anyhow::Result<Self>{
+        Ok(
+            Self {
+                session: Session::builder()?
+                    .with_intra_threads(4).expect("")
+                    .with_execution_providers([
+                        ep::TensorRTExecutionProvider::default()
+                            .with_profile_min_shapes("input_image:1x3x256x256")
+                            .with_profile_opt_shapes("input_image:1x3x256x256")
+                            .with_profile_max_shapes("input_image:1x3x256x256")
+                            .build(),
+                        ep::CUDAExecutionProvider::default().build()
+                    ]).expect("")
+                    .commit_from_file(&model_path)?,
+                model_path: model_path
+            }
+        )
+    }
+
+    pub fn init() {
+        init().commit();
+    }
+
+    pub fn preprocess(input: &ArrayView3<u8>) -> Array4<f32> {
+        let shape = input.shape();
+        let in_h = shape[0];
+        let in_w = shape[1];
+        let in_c = shape[2];
+
+        let target_h = 256;
+        let target_w = 256;
+
+        let h_ratio = in_h as f32 / target_h as f32;
+        let w_ratio = in_w as f32 / target_w as f32;
+
+        let resized_array = Array3::from_shape_fn((target_h, target_w, in_c), |(y, x, c)| {
+            let src_y = ((y as f32 * h_ratio) as usize).min(in_h - 1);
+            let src_x = ((x as f32 * w_ratio) as usize).min(in_w - 1);
+            input[[src_y, src_x, c]]
+        });
+
+        let input_f32 = resized_array.mapv(|x| x as f32);
+        
+        let input_chw = input_f32.permuted_axes([2, 0, 1]);
+        
+        let input_nchw = input_chw.insert_axis(ndarray::Axis(0));
+
+        input_nchw.as_standard_layout().into_owned()
+    }
+
+    pub fn postprocess(output: ArrayViewD<f32>) -> anyhow::Result<Array3<u8>> {
+        let shape = output.shape();
+        
+        let (c, h, w) = if shape.len() == 4 {
+            (shape[1], shape[2], shape[3])
+        } else {
+            (shape[0], shape[1], shape[2])
+        };
+        
+        let output_chw = output.into_shape_with_order((c, h, w))?;
+        
+        let output_hwc = output_chw.permuted_axes([1, 2, 0]);
+        
+        let output_u8 = output_hwc.mapv(|x| {
+            let val = (x * 0.5 + 0.5) * 255.0;
+            val.clamp(0.0, 255.0) as u8
+        });
+
+        Ok(output_u8.into_owned())
+    }
+
+}

@@ -1,42 +1,23 @@
 use anyhow::Context;
 use base64::{engine::general_purpose, Engine as _};
-use tokio::stream;
-use std::{io::Cursor, thread, time};
+use std::{thread, time};
 use std::string::String;
-use tch::{
-    nn::{self, ConvConfig, ModuleT, Path},
-    Device, Kind, Tensor,
-};
 use v4l::io::traits::CaptureStream;
 use v4l::prelude::*;
 use v4l::video::{Capture};
 use dioxus::prelude::*;
 use yuvutils_rs::{YuvPackedImage, YuvRange, YuvStandardMatrix, yuyv422_to_rgb};
 use ndarray::{
-    Array3, ArrayView, ArrayView3, Ix3, s
+    Array3, ArrayView3, s
+};
+use ort::{
+    value::TensorRef
 };
 
-use crate::config;
-
-
-pub struct Model {
-    pub layers: Vec<Box<dyn ModuleT>>,
-    pub vs: nn::VarStore,
-    pub device: Device,
-    pub preprocess: Box<dyn Fn(Tensor) -> Tensor + Send + Sync>,
-    pub postprocess: Box<dyn Fn(Tensor) -> anyhow::Result<Tensor> + Send + Sync>,
-    pub output_size: (u32, u32)
-}
-
-impl Model {
-    fn forward_t(&self, xs: &Tensor, train: bool) -> Tensor {
-        let mut x = xs.shallow_clone();
-        for layer in &self.layers {
-            x = layer.forward_t(&x, train);
-        }
-        x
-    }
-}
+use crate::{
+    config,
+    model::Model
+};
 
 pub enum CapMsg {
     Frame(String, String),
@@ -82,7 +63,7 @@ impl Decompressor {
                     width,
                     height,
                 };
-                let result = yuyv422_to_rgb(
+                let _result = yuyv422_to_rgb(
                     &packed_image,
                     &mut rgb_pixels,
                     rgb_stride,
@@ -102,11 +83,10 @@ pub struct Cap {
     crop_coords: ((i64, i64), (i64, i64)),
     decompressor: Decompressor,
     pub model: Model,
-    safetensors: String
 }
 
 impl Cap {
-    pub fn new(model: Model, safetensors: String) -> anyhow::Result<Self> {
+    pub fn new(model: Model) -> anyhow::Result<Self> {
         let config = use_context::<config::Config>();
         let device_idx = (config.capture.device_idx)();
         let resolution = (config.capture.resolution)();
@@ -124,7 +104,7 @@ impl Cap {
 
         let decompressor = Decompressor::new(fourcc.repr, resolution);
 
-        Ok(Cap { device: Some(dev), resolution, crop_coords, decompressor, model, safetensors })
+        Ok(Cap { device: Some(dev), resolution, crop_coords, decompressor, model })
     }
 
     fn update_cap_fmt(&mut self, dev: &v4l::Device, image_format: [u8; 4], resolution: (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
@@ -150,18 +130,6 @@ impl Cap {
         Ok(dev)
     }
 
-    fn load_model(&self, tx: &tokio::sync::mpsc::UnboundedSender<CapMsg>) {
-        if let Ok(safetensors) = Tensor::read_safetensors(&self.safetensors) {
-            for (name, mut tensor) in self.model.vs.variables() {
-                if let Some((_, loaded)) = safetensors.iter().find(|(k, _)| k == &name) {
-                    tch::no_grad(|| tensor.copy_(loaded));
-                }
-            }
-        } else {
-            let _ = tx.send(CapMsg::Error(format!("警告：找不到 {}，使用隨機權重。", &self.safetensors)));
-        }
-    }
-
     fn crop(&self, img: &ArrayView3<u8>, coord_1: (i64, i64), coord_2: (i64, i64)) -> Array3<u8> {
         let (x1, y1) = (coord_1.0 as usize, coord_1.1 as usize);
         let (x2, y2) = (coord_2.0 as usize, coord_2.1 as usize);
@@ -171,7 +139,7 @@ impl Cap {
     pub fn run(
         mut self,
         tx: tokio::sync::mpsc::UnboundedSender<CapMsg>,
-        mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>
+        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>
     ) {
         thread::spawn(move || {
             let _ = self.run_loop(tx, cmd_rx);
@@ -185,7 +153,7 @@ impl Cap {
     ) -> anyhow::Result<()> {
         let mut stream_opt: Option<MmapStream> = None;
 
-        self.load_model(&tx);
+        let _ = Model::init();
 
         let mut last_instant = time::Instant::now();
         let mut fps_count = 0;
@@ -196,7 +164,6 @@ impl Cap {
                 match cmd {
                     CapCommand::UpdateModel(new_model) => {
                         self.model = new_model;
-                        self.load_model(&tx);
                     },
                     CapCommand::UpdateDevice {device_idx, resolution} => {
                         stream_opt = None;
@@ -242,38 +209,34 @@ impl Cap {
             }
             
             if let Some(stream) = &mut stream_opt {
-                let mut frame_latency_start = time::Instant::now();
+                let frame_latency_start = time::Instant::now();
 
                 let (frame_data, _) = stream.next()?;
                 
                 if let Ok(rgb_pixels) = self.decompressor.decompress(frame_data) {
-                    let img = ArrayView3::from_shape((self.resolution.1 as usize, self.resolution.0 as usize, 3), &rgb_pixels)?;
+                    let img_view = ArrayView3::from_shape((self.resolution.1 as usize, self.resolution.0 as usize, 3), &rgb_pixels)?;
                     
-                    let cropped_array = self.crop(&img, self.crop_coords.0, self.crop_coords.1);
-                    let cropped_img = cropped_array.as_slice().unwrap();
+                    let cropped_array = self.crop(&img_view, self.crop_coords.0, self.crop_coords.1);
                     
                     let (width, height) = (self.crop_coords.1.0 - self.crop_coords.0.0, self.crop_coords.1.1 - self.crop_coords.0.1);
-                    let mut input_tensor = Tensor::from_slice(&cropped_img)
-                        .reshape(&[height, width, 3])
-                        .permute(&[2, 0, 1]);
+                    
+                    let input_tensor = Model::preprocess(&cropped_array.view());
 
-                    let input = (self.model.preprocess)(input_tensor);
-
-                    let mut model_latency_start = time::Instant::now();
-                    let output = tch::no_grad(|| self.model.forward_t(&input, false));
+                    let model_latency_start = time::Instant::now();
+                    let outputs = self.model.session.run(ort::inputs![TensorRef::from_array_view(&input_tensor)?])?;
                     model_latency = model_latency_start.elapsed().as_millis() as f64;
 
-                    let output = (self.model.postprocess)(output)?;
-                    let output = (output.squeeze() * 0.5 + 0.5) * 255.0;
-                    let output = output.clamp(0.0, 255.0).to_kind(Kind::Uint8);
-                    let (predicted_c, predicted_h, predicted_w) = output.size3().unwrap();
-                    
-                    let output_hwc = output.permute(&[1, 2, 0]).contiguous();
-                    let cpu_tensor = output_hwc.to_device(Device::Cpu);
-                    
-                    let num_bytes = (predicted_h * predicted_w * 3) as usize;
-                    let mut flat_data = vec![0u8; num_bytes];
-                    cpu_tensor.copy_data(&mut flat_data, num_bytes);
+                    let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
+                    let shape_usize: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
+                    let output_view = ndarray::ArrayView::from_shape(ndarray::IxDyn(&shape_usize), data)?;
+
+                    let output_u8 = Model::postprocess(output_view)?;
+                    let flat_data = output_u8.as_standard_layout().into_owned().into_raw_vec_and_offset().0;
+
+                    let shape = output_u8.shape();
+                    let predicted_h = shape[0];
+                    let predicted_w = shape[1];
+                    let predicted_c = shape[2];
 
                     let jpeg_data = turbojpeg::compress(turbojpeg::Image {
                         pixels: &flat_data,
@@ -284,7 +247,7 @@ impl Cap {
                     }, 85, turbojpeg::Subsamp::Sub2x2)?;
 
                     let original_jpeg_data = turbojpeg::compress(turbojpeg::Image {
-                        pixels: &cropped_img,
+                        pixels: &cropped_array.as_standard_layout().as_slice().unwrap(),
                         width: width as usize,
                         pitch: 3 * (width as usize),
                         height: height as usize,

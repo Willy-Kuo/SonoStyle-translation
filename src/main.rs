@@ -1,8 +1,3 @@
-use image::ImageFormat;
-use tch::{
-    nn::{self, ConvConfig, ModuleT, Path},
-    Device, Kind, Tensor,
-};
 use tokio::sync::mpsc;
 
 use capture::Cap;
@@ -17,6 +12,7 @@ mod components;
 mod views;
 mod globals;
 mod config;
+mod model;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
@@ -54,101 +50,6 @@ fn main() {
         .launch(App);
 }
 
-#[derive(Debug)]
-pub struct ResidualBlock {
-    conv1: nn::Conv2D,
-    conv2: nn::Conv2D,
-}
-
-impl ResidualBlock {
-    pub fn new(p: &Path, dim: i64) -> Self {
-        let p_block = p / "block";
-        let cfg = ConvConfig { padding: 0, ..Default::default() };
-        ResidualBlock {
-            conv1: nn::conv2d(&p_block / "1", dim, dim, 3, cfg),
-            conv2: nn::conv2d(&p_block / "5", dim, dim, 3, cfg),
-        }
-    }
-}
-
-pub fn reflection_pad(xs: &Tensor, padding: i64) -> Tensor {
-    xs.reflection_pad2d(&[padding, padding, padding, padding])
-}
-
-impl ModuleT for ResidualBlock {
-    fn forward_t(&self, xs: &Tensor, _train: bool) -> Tensor {
-        let out = reflection_pad(xs, 1)
-            .apply(&self.conv1)
-            .instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false)
-            .relu();
-        let out = reflection_pad(&out, 1)
-            .apply(&self.conv2)
-            .instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false);
-        xs + out
-    }
-}
-
-fn build_resnet(p: &Path, input_shape: (i64, i64, i64), num_residual_blocks: i64) -> Vec<Box<dyn ModuleT>> {
-    let channels = input_shape.0;
-    let mut layers: Vec<Box<dyn ModuleT>> = Vec::new();
-    let p_model = p / "model"; 
-    let mut idx = 0;
-    let out_features = 64;
-    let pad_c = channels;
-    layers.push(Box::new(nn::func_t(move |xs, _| reflection_pad(xs, pad_c))));
-    idx += 1;
-    let c1 = nn::conv2d(&p_model / idx.to_string(), channels, out_features, 7, Default::default());
-    layers.push(Box::new(c1));
-    idx += 1;
-    layers.push(Box::new(nn::func_t(|xs, _| xs.instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false))));
-    idx += 1;
-    layers.push(Box::new(nn::func_t(|xs, _| xs.relu())));
-    idx += 1;
-    let mut in_features = out_features;
-    for _ in 0..2 {
-        let out_features_next = in_features * 2;
-        let cfg = ConvConfig { stride: 2, padding: 1, ..Default::default() };
-        let c = nn::conv2d(&p_model / idx.to_string(), in_features, out_features_next, 3, cfg);
-        layers.push(Box::new(c));
-        idx += 1;
-        layers.push(Box::new(nn::func_t(|xs, _| xs.instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false))));
-        idx += 1;
-        layers.push(Box::new(nn::func_t(|xs, _| xs.relu())));
-        idx += 1;
-        in_features = out_features_next;
-    }
-    for _ in 0..num_residual_blocks {
-        let current_path = &p_model / idx.to_string();
-        let res = ResidualBlock::new(&current_path, in_features);
-        layers.push(Box::new(res));
-        idx += 1;
-    }
-    for _ in 0..2 {
-        let out_features_next = in_features / 2;
-        layers.push(Box::new(nn::func_t(|xs, _| {
-            let size = xs.size();
-            let h = size[2];
-            let w = size[3];
-            xs.upsample_nearest2d(&[h * 2, w * 2], None, None)
-        })));
-        idx += 1;
-        let cfg = ConvConfig { stride: 1, padding: 1, ..Default::default() };
-        let c = nn::conv2d(&p_model / idx.to_string(), in_features, out_features_next, 3, cfg);
-        layers.push(Box::new(c));
-        idx += 1;
-        layers.push(Box::new(nn::func_t(|xs, _| xs.instance_norm(None::<&Tensor>, None, None, None, true, 0.1, 1e-5, false))));
-        idx += 1;
-        layers.push(Box::new(nn::func_t(|xs, _| xs.relu())));
-        idx += 1;
-        in_features = out_features_next;
-    }
-    layers.push(Box::new(nn::func_t(move |xs, _| reflection_pad(xs, pad_c))));
-    idx += 1;
-    let c_final = nn::conv2d(&p_model / idx.to_string(), in_features, channels, 7, Default::default());
-    layers.push(Box::new(c_final));
-    layers.push(Box::new(nn::func_t(|xs, _| xs.tanh())));
-    layers
-}
 
 #[component]
 fn App() -> Element {
@@ -158,25 +59,10 @@ fn App() -> Element {
     use_future(move || async move {
         let config = use_context::<config::Config>();
         let mut cap_status = use_context::<globals::Cap>();
-        let device = Device::cuda_if_available();
-        let vs = tch::nn::VarStore::new(device);
-        let model = build_resnet(&vs.root(), (3, 256, 256), 9);
-        let preprocess = Box::new(move |input: Tensor| -> Tensor {
-            let input = tch::vision::image::resize(&input, 256, 256)
-                .unwrap()
-                .to_kind(Kind::Float)
-                .to_device(device);
-            let input = (input / 255.0 - 0.5) / 0.5;
-            input.unsqueeze(0)
-        });
 
-        let postprocess = Box::new(move |output: Tensor| -> anyhow::Result<Tensor> {
-            Ok(output)
-        });
-
-        let output_size = (256, 256);
+        let model_path = "G_AB.onnx".to_string();
         
-        let cap = match Cap::new(capture::Model {layers: model, vs, device: device, preprocess, postprocess, output_size}, "G_AB.safetensors".to_string()) {
+        let cap = match Cap::new(model::Model::new(model_path).expect("")) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("無法初始化攝影機或模型: {:?}", e);

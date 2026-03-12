@@ -27,7 +27,7 @@ pub fn Settings() -> Element {
     let mut supported_formats = use_signal(|| Vec::<String>::new());
     let mut current_format = use_signal(|| String::new());
 
-    let mut cap_status = use_context::<globals::Cap>();
+    let cap_status = use_context::<globals::Cap>();
     let mut config = use_context::<config::Config>();
     let mut temp_crop_coords = use_signal(|| (config.capture.crop_coords)());
 

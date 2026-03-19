@@ -1,6 +1,9 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::{
+    fs,
+    str
+};
 
 pub fn init_config_state(config_path: String) {
     let config = Config::new(&config_path);
@@ -11,6 +14,7 @@ pub fn init_config_state(config_path: String) {
         let resolution = config.capture.resolution.read();
         let crop_coords = config.capture.crop_coords.read();
         let dual_display = config.view.home.dual_display.read();
+        let current_model = config.view.settings.current_model.read();
         let data = ConfigData {
             capture: CaptureData {
                 device_idx: *device_idx,
@@ -18,7 +22,7 @@ pub fn init_config_state(config_path: String) {
                 crop_coords: *crop_coords
             },
             view: ViewData { home: HomeData { dual_display: *dual_display }, 
-                settings: SettingsData {  }, information: InformationData {  }, 
+                settings: SettingsData { current_model: current_model.clone() }, information: InformationData {  }, 
                 models: ModelsData {  } 
             },
             model: ModelData {  }
@@ -58,7 +62,7 @@ impl Config {
         Self {
             capture: Capture { device_idx: Signal::new(data.capture.device_idx), resolution: Signal::new(data.capture.resolution), crop_coords: Signal::new(data.capture.crop_coords) },
             view: View { home: Home { dual_display: Signal::new(data.view.home.dual_display) }, 
-                settings: Settings {  }, 
+                settings: Settings { current_model: Signal::new(data.view.settings.current_model) }, 
                 information: Information {  }, 
                 models: Models {  } 
             },
@@ -97,11 +101,11 @@ struct InformationData {
 
 #[derive(Clone, Copy)]
 pub struct Settings {
-    
+    pub current_model: Signal<String>
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct SettingsData {
-    
+    pub current_model: String
 }
 
 #[derive(Clone, Copy)]

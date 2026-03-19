@@ -7,25 +7,30 @@ use ndarray::{Array3, Array4, ArrayView3, ArrayViewD};
 
 pub struct Model {
     pub session: Session,
-    pub model_path: String
+    pub model_path: String,
+    pub input_shape: Vec<i64>,
+    pub output_shape: Vec<i64>
 }
 
 impl Model {
     pub fn new(model_path: String) -> anyhow::Result<Self>{
+        let session = Session::builder()?
+            .with_intra_threads(4).expect("")
+            .with_execution_providers([
+                ep::TensorRTExecutionProvider::default()
+                    .build(),
+                ep::CUDAExecutionProvider::default().build()
+            ]).expect("")
+            .commit_from_file(&model_path)?;
+        let input_shape =  session.inputs()[0].dtype().tensor_shape().unwrap().to_vec();
+        let output_shape =  session.outputs()[0].dtype().tensor_shape().unwrap().to_vec();
+            
         Ok(
             Self {
-                session: Session::builder()?
-                    .with_intra_threads(4).expect("")
-                    .with_execution_providers([
-                        ep::TensorRTExecutionProvider::default()
-                            .with_profile_min_shapes("input_image:1x3x256x256")
-                            .with_profile_opt_shapes("input_image:1x3x256x256")
-                            .with_profile_max_shapes("input_image:1x3x256x256")
-                            .build(),
-                        ep::CUDAExecutionProvider::default().build()
-                    ]).expect("")
-                    .commit_from_file(&model_path)?,
-                model_path: model_path
+                session: session,
+                model_path: model_path,
+                input_shape: input_shape,
+                output_shape: output_shape
             }
         )
     }
@@ -34,22 +39,46 @@ impl Model {
         init().commit();
     }
 
-    pub fn preprocess(input: &ArrayView3<u8>) -> Array4<f32> {
+    pub fn preprocess(&self, input: &ArrayView3<u8>) -> Array4<f32> {
         let shape = input.shape();
         let in_h = shape[0];
         let in_w = shape[1];
         let in_c = shape[2];
 
-        let target_h = 256;
-        let target_w = 256;
+        let target_c = if self.input_shape[1] == -1 {
+            in_c
+        } else {
+            self.input_shape[1] as usize
+        };
+
+        let target_h = if self.input_shape[2] == -1 {
+            in_h
+        } else {
+            self.input_shape[2] as usize
+        };
+
+        let target_w = if self.input_shape[3] == -1 {
+            in_w
+        } else {
+            self.input_shape[3] as usize
+        };
 
         let h_ratio = in_h as f32 / target_h as f32;
         let w_ratio = in_w as f32 / target_w as f32;
 
-        let resized_array = Array3::from_shape_fn((target_h, target_w, in_c), |(y, x, c)| {
+        let resized_array = Array3::from_shape_fn((target_h, target_w, target_c), |(y, x, c)| {
             let src_y = ((y as f32 * h_ratio) as usize).min(in_h - 1);
             let src_x = ((x as f32 * w_ratio) as usize).min(in_w - 1);
-            input[[src_y, src_x, c]]
+
+            if target_c == 1 {
+                let r = input[[src_y, src_x, 0]] as f32;
+                let g = input[[src_y, src_x, 1]] as f32;
+                let b = input[[src_y, src_x, 2]] as f32;
+
+                0.299 * r + 0.587 * g + 0.114 * b
+            } else {
+                input[[src_y, src_x, c]] as f32
+            }
         });
 
         let input_f32 = resized_array.mapv(|x| x as f32);

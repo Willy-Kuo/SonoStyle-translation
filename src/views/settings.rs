@@ -7,6 +7,7 @@ use crate::Route;
 use crate::globals;
 use crate::config;
 use crate::capture;
+use crate::model;
 use tokio::time::sleep;
 use std::time;
 use crate::components::*;
@@ -28,6 +29,7 @@ pub fn Settings() -> Element {
     let mut current_format = use_signal(|| String::new());
 
     let cap_status = use_context::<globals::Cap>();
+    let models_status = use_context::<globals::Models>();
     let mut config = use_context::<config::Config>();
     let mut temp_crop_coords = use_signal(|| (config.capture.crop_coords)());
 
@@ -115,18 +117,21 @@ pub fn Settings() -> Element {
                 }
                 p {
                     "Model"
-                    // select {
-                    //     value: "{}",
-                    //     onchange: move |evt| {
-                            
-                    //     },
-                    //     for  in {
-                    //         option { 
-                    //             value: ,
-                    //             ""
-                    //         }
-                    //     }
-                    // }
+                    select {
+                        value: "{config.view.settings.current_model}",
+                        onchange: move |evt| {
+                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(model::Model::new(evt.value()).unwrap()));
+                            config.view.settings.current_model.set(evt.value());
+                        },
+                        for path in models_status.model_folder_paths.read().iter() {
+                            if let (Some(folder_path), Some(folder_name)) = (path.to_str(), path.file_name()) {
+                                option {
+                                    value: "{folder_path}/{folder_name.to_string_lossy()}.onnx",
+                                    "{folder_name.to_string_lossy()}"
+                                }
+                            }
+                        }
+                    }
                 }
                 p { "Crop Area" }
                 div {

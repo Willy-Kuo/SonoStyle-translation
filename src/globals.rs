@@ -1,12 +1,47 @@
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
+use std::{
+    fs, 
+    path::{
+        PathBuf
+    }
+};
 use crate::capture;
 
 pub fn init_global_state(){
+    let model = Models::new();
+    use_context_provider(|| model);
     let cap = Cap::new();
     use_context_provider(|| cap);
     let sys = Sys::new();
     use_context_provider(|| sys);
+}
+
+#[derive(Clone, Copy)]
+pub struct Models {
+    pub models_folder_path: Signal<PathBuf>,
+    pub model_folder_paths: Signal<Vec<PathBuf>>,
+}
+
+impl Models {
+    pub fn new() -> Self {
+        let models_folder_path = PathBuf::from("data/models/");
+
+        let mut model_folder_paths = Vec::new();
+        
+        if let Ok(read_dir) = fs::read_dir(&models_folder_path) {
+            for entry in read_dir {
+                if let Ok(entry) = entry {
+                    model_folder_paths.push(entry.path());
+                }
+            }
+        }
+
+        Self {
+            models_folder_path: Signal::new(models_folder_path),
+            model_folder_paths: Signal::new(model_folder_paths)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

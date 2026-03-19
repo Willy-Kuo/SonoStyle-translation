@@ -7,6 +7,4 @@
 **/*.rs.bk
 AGENTS.md
 README.md
-G_AB.onnx
-G_AB.onnx.data
 cmd.txt

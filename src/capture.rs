@@ -220,7 +220,7 @@ impl Cap {
                     
                     let (width, height) = (self.crop_coords.1.0 - self.crop_coords.0.0, self.crop_coords.1.1 - self.crop_coords.0.1);
                     
-                    let input_tensor = Model::preprocess(&cropped_array.view());
+                    let input_tensor = self.model.preprocess(&cropped_array.view());
 
                     let model_latency_start = time::Instant::now();
                     let outputs = self.model.session.run(ort::inputs![TensorRef::from_array_view(&input_tensor)?])?;
@@ -238,13 +238,19 @@ impl Cap {
                     let predicted_w = shape[1];
                     let predicted_c = shape[2];
 
+                    let (pixel_format, pitch, subsamp) = if predicted_c == 1 {
+                        (turbojpeg::PixelFormat::GRAY, predicted_w as usize, turbojpeg::Subsamp::Gray)
+                    } else {
+                        (turbojpeg::PixelFormat::RGB, 3 * (predicted_w as usize), turbojpeg::Subsamp::Sub2x2)
+                    };
+
                     let jpeg_data = turbojpeg::compress(turbojpeg::Image {
                         pixels: &flat_data,
                         width: predicted_w as usize,
-                        pitch: 3 * (predicted_w as usize),
+                        pitch: pitch,
                         height: predicted_h as usize,
-                        format: turbojpeg::PixelFormat::RGB,
-                    }, 85, turbojpeg::Subsamp::Sub2x2)?;
+                        format: pixel_format,
+                    }, 85, subsamp)?;
 
                     let original_jpeg_data = turbojpeg::compress(turbojpeg::Image {
                         pixels: &cropped_array.as_standard_layout().as_slice().unwrap(),

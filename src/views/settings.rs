@@ -59,65 +59,61 @@ pub fn Settings() -> Element {
             tabindex: "0",
             autofocus: true,
             onkeydown: handle_keydown,
-            style: "width: 100vw; height: 100vh; display: flex; flex-direction: column; overflow: hidden;",
-            div{
-                h1 { 
-                    "General"
-                }
-                p {
-                    "Device Index"
-                    select {
-                        value: "{config.capture.device_idx}",
-                        onchange: move |evt| {
-                            config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
-                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), resolution: (config.capture.resolution)()});
-                        },
-                        for device in devices.read().iter(){
-                            option { 
-                                value: device.index(),
-                                "{device.index()} - {device.name().unwrap_or_default()}"
-                            }
-                        }
-                    }
-                }
-                p {
-                    "Pixel Format"
-                    select {
-                        value: "{current_format}",
-                        onchange: move |evt| {
-                            let mut format_arr = [0u8; 4];
-                            let bytes = evt.value();
-                            let len = bytes.len().min(4);
-                            format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+            class: "page-container",
 
-                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt { 
-                                image_format: format_arr, 
-                                resolution: (config.capture.resolution)() 
-                            });
-                            current_format.set(bytes);
-                        },
-                        for fmt_str in supported_formats.read().iter() {
-                            option { 
-                                value: "{fmt_str}",
-                                "{fmt_str}"
+            h1 { class: "page-title", "Settings" }
+
+            div {
+                class: "card",
+                div {
+                    class: "grid-2",
+                    
+                    div { class: "form-group",
+                        label { class: "form-label", "Camera Device" }
+                        select {
+                            class: "form-control",
+                            value: "{config.capture.device_idx}",
+                            onchange: move |evt| {
+                                config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
+                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), resolution: (config.capture.resolution)()});
+                            },
+                            for device in devices.read().iter() {
+                                option { value: device.index(), "{device.index()} - {device.name().unwrap_or_default()}" }
+                            }
+                        }
+                    }
+
+                    div { class: "form-group",
+                        label { class: "form-label", "Pixel Format" }
+                        select {
+                            class: "form-control",
+                            value: "{current_format}",
+                            onchange: move |evt| {
+                                let mut format_arr = [0u8; 4];
+                                let bytes = evt.value();
+                                let len = bytes.len().min(4);
+                                format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+
+                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt { 
+                                    image_format: format_arr, 
+                                    resolution: (config.capture.resolution)() 
+                                });
+                                current_format.set(bytes);
+                            },
+                            for fmt_str in supported_formats.read().iter() {
+                                option { value: "{fmt_str}", "{fmt_str}" }
                             }
                         }
                     }
                 }
-                p {
-                    "Dual Display"
-                    Switch {
-                        checked: (config.view.home.dual_display)(),
-                        aria_label: "Switch Demo",
-                        on_checked_change: move |value| {
-                            config.view.home.dual_display.set(value);
-                        },
-                        SwitchThumb {}
-                    }
-                }
-                p {
-                    "Model"
+            }
+
+            div {
+                class: "card",
+                div { class: "form-group",
+                    label { class: "form-label", "Active Model" }
                     select {
+                        class: "form-control",
                         value: "{config.view.settings.current_model}",
                         onchange: move |evt| {
                             let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(model::Model::new(evt.value()).unwrap()));
@@ -133,70 +129,50 @@ pub fn Settings() -> Element {
                         }
                     }
                 }
-                p { "Crop Area" }
+
+                div { class: "form-group",
+                    label { class: "form-label", "Dual Display Mode" }
+                    Switch {
+                        checked: (config.view.home.dual_display)(),
+                        on_checked_change: move |value| { config.view.home.dual_display.set(value); },
+                        SwitchThumb {}
+                    }
+                }
+            }
+
+            div {
+                class: "card",
+                label { class: "form-label", "Crop Area (TL & BR)" }
+                
                 div {
-                    style: "display: flex; gap: 15px; align-items: stretch;",
-
+                    style: "display: flex; gap: 15px; align-items: flex-end;",
+                    
                     div {
-                        style: "display: flex; flex-direction: column; gap: 10px; padding: 10px; border: 1px solid #555; border-radius: 4px;",
-                        
-                        div {
-                            style: "display: flex; gap: 10px; align-items: center;",
-                            span { style: "width: 60px; font-size: 0.8em;", "TL(x1, y1):" }
-                            input {
-                                r#type: "number",
-                                style: "width: 70px; padding: 5px;",
-                                placeholder: "x1",
-                                value: "{(temp_crop_coords)().0.0}",
-                                oninput: move |evt| {
-                                    if let Ok(val) = evt.value().parse::<i64>() {
-                                        temp_crop_coords.write().0.0 = val;
-                                    }
-                                }
+                        class: "grid-4",
+                        input { class: "form-control", r#type: "number", placeholder: "X1", value: "{(temp_crop_coords)().0.0}", oninput: move |evt| {
+                            if let Ok(val) = evt.value().parse::<i64>() {
+                                temp_crop_coords.write().0.0 = val;
                             }
-                            input {
-                                r#type: "number",
-                                style: "width: 70px; padding: 5px;",
-                                placeholder: "y1",
-                                value: "{(temp_crop_coords)().0.1}",
-                                oninput: move |evt| {
-                                    if let Ok(val) = evt.value().parse::<i64>() {
-                                        temp_crop_coords.write().0.1 = val;
-                                    }
-                                }
+                        }}
+                        input { class: "form-control", r#type: "number", placeholder: "Y1", value: "{(temp_crop_coords)().0.1}", oninput: move |evt| {
+                            if let Ok(val) = evt.value().parse::<i64>() {
+                                temp_crop_coords.write().0.1 = val;
                             }
-                        }
-
-                        div {
-                            style: "display: flex; gap: 10px; align-items: center;",
-                            span { style: "width: 62px; font-size: 0.8em;", "BR(x2, y2):" }
-                            input {
-                                r#type: "number",
-                                style: "width: 70px; padding: 5px;",
-                                placeholder: "x2",
-                                value: "{(temp_crop_coords)().1.0}",
-                                oninput: move |evt| {
-                                    if let Ok(val) = evt.value().parse::<i64>() {
-                                        temp_crop_coords.write().1.0 = val;
-                                    }
-                                }
+                        }}
+                        input { class: "form-control", r#type: "number", placeholder: "X2", value: "{(temp_crop_coords)().1.0}", oninput: move |evt| {
+                            if let Ok(val) = evt.value().parse::<i64>() {
+                                temp_crop_coords.write().1.0 = val;
                             }
-                            input {
-                                r#type: "number",
-                                style: "width: 70px; padding: 5px;",
-                                placeholder: "y2",
-                                value: "{(temp_crop_coords)().1.1}",
-                                oninput: move |evt| {
-                                    if let Ok(val) = evt.value().parse::<i64>() {
-                                        temp_crop_coords.write().1.1 = val;
-                                    }
-                                }
+                        }}
+                        input { class: "form-control", r#type: "number", placeholder: "Y2", value: "{(temp_crop_coords)().1.1}", oninput: move |evt| {
+                            if let Ok(val) = evt.value().parse::<i64>() {
+                                temp_crop_coords.write().1.1 = val;
                             }
-                        }
+                        }}
                     }
 
                     button {
-                        style: "padding: 0 20px; background-color: #000000; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;",
+                        class: "btn btn-primary",
                         onclick: move |_| {
                             let new_coords = (temp_crop_coords)();
                             
@@ -204,7 +180,7 @@ pub fn Settings() -> Element {
                             
                             let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCrop(new_coords));
                         },
-                        "Apply"
+                        "Apply Crop"
                     }
                 }
             }

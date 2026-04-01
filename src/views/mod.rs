@@ -17,8 +17,8 @@ pub use settings::Settings;
 mod navbar;
 pub use navbar::Navbar;
 
-mod information;
-pub use information::Information;
+mod dashboard;
+pub use dashboard::Dashboard;
 
-mod model;
-pub use model::Model;
+mod models;
+pub use models::Models;

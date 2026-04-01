@@ -21,7 +21,7 @@ dual_display = true
 [view.settings]
 current_model = "data/models/net_G/net_G.onnx"
 
-[view.information]
+[view.dashboard]
 
 [view.models]
 

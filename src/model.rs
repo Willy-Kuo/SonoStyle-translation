@@ -52,12 +52,14 @@ impl Model {
         };
 
         let target_h = if self.input_shape[2] == -1 {
+            // 256
             in_h
         } else {
             self.input_shape[2] as usize
         };
 
         let target_w = if self.input_shape[3] == -1 {
+            // 256
             in_w
         } else {
             self.input_shape[3] as usize

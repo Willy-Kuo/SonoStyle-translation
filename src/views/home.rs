@@ -8,7 +8,7 @@ pub fn Home() -> Element {
     let handle_keydown = move |evt: KeyboardEvent| {
         match evt.key() {
             Key::Escape => {
-                nav.push(Route::Information {  });
+                nav.push(Route::Dashboard {  });
             },
             _ => {}
         }
@@ -20,52 +20,51 @@ pub fn Home() -> Element {
             tabindex: "0",
             autofocus: true,
             onkeydown: handle_keydown,
-            style: "display: flex; flex-direction: column; align-items: center; background: #222; color: white; min-height: 100vh; font-family: sans-serif;",
+            
+            class: "home-container", 
+            style: "outline: none;", 
 
             div {
-                style: "
-                    flex: 1; 
-                    width: 100%; 
-                    display: flex; 
-                    justify-content: center; 
-                    align-items: center;
-                    gap: 10px;
-                    padding: 10px;
-                    box_sizing: border_box;
-                ",
+                class: "video-view-container",
                 
                 if (config.view.home.dual_display)() {
-                    img {
-                        src: "{cap_status.original_image_src}",
-                        style: "
-                            flex: 1;
-                            width: 50%;
-                            height: 100%;
-                            object-fit: contain;
-                            background: black;
-                            border: 1px solid #555;
-                        "
+                    div { 
+                        class: "video-card dual",
+                        div { 
+                            class: "video-badge", 
+                            span { class: "live-dot" }
+                            "Original Feed" 
+                        }
+                        img {
+                            class: "video-image",
+                            src: "{cap_status.original_image_src}",
+                        }
                     }
-                    img {
-                        src: "{cap_status.predicted_image_src}",
-                        style: "
-                            flex: 1; 
-                            width: 50%;
-                            height: 100%;
-                            object-fit: contain;
-                            background: black;
-                            border: 1px solid #555;
-                        "
+                    
+                    div { 
+                        class: "video-card dual",
+                        div { 
+                            class: "video-badge", 
+                            span { class: "live-dot" }
+                            "AI Inference" 
+                        }
+                        img {
+                            class: "video-image",
+                            src: "{cap_status.predicted_image_src}",
+                        }
                     }
                 } else {
-                    img {
-                        src: "{cap_status.predicted_image_src}",
-                        style: "
-                            max-width: 90%; 
-                            max-height: 90%; 
-                            object-fit: contain;
-                            box-shadow: 0 0 20px rgba(0,0,0,0.5);
-                        ",
+                    div { 
+                        class: "video-card single",
+                        div { 
+                            class: "video-badge", 
+                            span { class: "live-dot" }
+                            "AI Inference" 
+                        }
+                        img {
+                            class: "video-image",
+                            src: "{cap_status.predicted_image_src}",
+                        }
                     }
                 }
             }

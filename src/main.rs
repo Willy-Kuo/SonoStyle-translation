@@ -6,7 +6,7 @@ mod capture;
 use dioxus::prelude::*;
 use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
 
-use views::{Home, Navbar, Settings, Information, Model};
+use views::{Home, Navbar, Settings, Dashboard, Models};
 
 mod components;
 mod views;
@@ -21,11 +21,11 @@ enum Route {
         #[route("/settings")]
         Settings {},
         
-        #[route("/information")]
-        Information {},
+        #[route("/Dashboard")]
+        Dashboard {},
 
-        #[route("/model")]
-        Model {},
+        #[route("/models")]
+        Models {},
     #[end_layout]
 
     #[route("/")]
@@ -33,7 +33,7 @@ enum Route {
 }
 
 
-const MAIN_CSS: Asset = asset!("/assets/styling/main.css");
+const APP_CSS: Asset = asset!("/assets/styling/app.css");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 
@@ -93,7 +93,7 @@ fn App() -> Element {
     });
 
     rsx! {
-        document::Link { rel: "stylesheet", href: MAIN_CSS }
+        document::Link { rel: "stylesheet", href: APP_CSS }
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
         document::Link { rel: "stylesheet", href: THEME_CSS }
 

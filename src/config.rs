@@ -22,7 +22,7 @@ pub fn init_config_state(config_path: String) {
                 crop_coords: *crop_coords
             },
             view: ViewData { home: HomeData { dual_display: *dual_display }, 
-                settings: SettingsData { current_model: current_model.clone() }, information: InformationData {  }, 
+                settings: SettingsData { current_model: current_model.clone() }, dashboard: DashboardData {  }, 
                 models: ModelsData {  } 
             },
             model: ModelData {  }
@@ -63,7 +63,7 @@ impl Config {
             capture: Capture { device_idx: Signal::new(data.capture.device_idx), resolution: Signal::new(data.capture.resolution), crop_coords: Signal::new(data.capture.crop_coords) },
             view: View { home: Home { dual_display: Signal::new(data.view.home.dual_display) }, 
                 settings: Settings { current_model: Signal::new(data.view.settings.current_model) }, 
-                information: Information {  }, 
+                dashboard: Dashboard {  }, 
                 models: Models {  } 
             },
             model: Model {
@@ -91,11 +91,11 @@ struct ModelsData {
 }
 
 #[derive(Clone, Copy)]
-pub struct Information {
+pub struct Dashboard {
 
 }
 #[derive(Debug, Serialize, Deserialize, Clone)]
-struct InformationData {
+struct DashboardData {
 
 }
 
@@ -121,14 +121,15 @@ struct HomeData {
 pub struct View {
     pub home: Home,
     pub settings: Settings,
-    pub information: Information,
+    pub dashboard: Dashboard,
     pub models: Models
 }
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct ViewData {
     home: HomeData,
     settings: SettingsData,
-    information: InformationData,
+    dashboard: DashboardData,
     models: ModelsData
 }
 

@@ -22,6 +22,7 @@ tokio = "1.49.0"
 toml = "0.9.11"
 turbojpeg = "1.4.0"
 v4l = "0.14.0"
+xcap = "0.9.3"
 yuvutils-rs = "0.8.3"
 
 [features]

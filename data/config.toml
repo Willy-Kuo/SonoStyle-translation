@@ -1,4 +1,6 @@
 [capture]
+source = "Window"
+window_id = 0
 device_idx = 0
 resolution = [
     1280,

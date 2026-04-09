@@ -28,6 +28,8 @@ pub fn Settings() -> Element {
     let mut supported_formats = use_signal(|| Vec::<String>::new());
     let mut current_format = use_signal(|| String::new());
 
+    let mut windows = use_signal(|| Vec::<xcap::Window>::new());
+
     let cap_status = use_context::<globals::Cap>();
     let models_status = use_context::<globals::Models>();
     let mut config = use_context::<config::Config>();
@@ -37,6 +39,7 @@ pub fn Settings() -> Element {
         spawn(async move {
             loop {
                 devices.set(context::enum_devices());
+                windows.set(xcap::Window::all().unwrap());
                 sleep(time::Duration::from_secs(1)).await;
             }
         })
@@ -67,41 +70,88 @@ pub fn Settings() -> Element {
                 class: "card",
                 div {
                     class: "grid-2",
-                    
+
                     div { class: "form-group",
-                        label { class: "form-label", "Camera Device" }
+                        label { class: "form-label", "Capture Source" }
                         select {
                             class: "form-control",
-                            value: "{config.capture.device_idx}",
-                            onchange: move |evt| {
-                                config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
-                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), resolution: (config.capture.resolution)()});
+                            value: match (config.capture.source)() {
+                                config::CaptureSource::Camera => "Camera",
+                                config::CaptureSource::Window => "Window",
                             },
-                            for device in devices.read().iter() {
-                                option { value: device.index(), "{device.index()} - {device.name().unwrap_or_default()}" }
-                            }
+                            onchange: move |evt| {
+                                let src = if evt.value() == "Window" { 
+                                    config::CaptureSource::Window 
+                                } else { 
+                                    config::CaptureSource::Camera 
+                                };
+                                config.capture.source.set(src);
+                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateSource(src));
+                            },
+                            option { value: "Camera", "Camera" }
+                            option { value: "Window", "Window Capture" }
                         }
                     }
 
-                    div { class: "form-group",
-                        label { class: "form-label", "Pixel Format" }
-                        select {
-                            class: "form-control",
-                            value: "{current_format}",
-                            onchange: move |evt| {
-                                let mut format_arr = [0u8; 4];
-                                let bytes = evt.value();
-                                let len = bytes.len().min(4);
-                                format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+                    match (config.capture.source)() {
+                        config::CaptureSource::Camera => rsx! {
+                            div { class: "form-group",
+                                label { class: "form-label", "Camera Device" }
+                                select {
+                                    class: "form-control",
+                                    value: "{config.capture.device_idx}",
+                                    onchange: move |evt| {
+                                        config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
+                                        let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), resolution: (config.capture.resolution)()});
+                                    },
+                                    for device in devices.read().iter() {
+                                        option { value: device.index(), "{device.index()} - {device.name().unwrap_or_default()}" }
+                                    }
+                                }
+                            }
 
-                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt { 
-                                    image_format: format_arr, 
-                                    resolution: (config.capture.resolution)() 
-                                });
-                                current_format.set(bytes);
-                            },
-                            for fmt_str in supported_formats.read().iter() {
-                                option { value: "{fmt_str}", "{fmt_str}" }
+                            div { class: "form-group",
+                                label { class: "form-label", "Pixel Format" }
+                                select {
+                                    class: "form-control",
+                                    value: "{current_format}",
+                                    onchange: move |evt| {
+                                        let mut format_arr = [0u8; 4];
+                                        let bytes = evt.value();
+                                        let len = bytes.len().min(4);
+                                        format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+
+                                        let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt { 
+                                            image_format: format_arr, 
+                                            resolution: (config.capture.resolution)() 
+                                        });
+                                        current_format.set(bytes);
+                                    },
+                                    for fmt_str in supported_formats.read().iter() {
+                                        option { value: "{fmt_str}", "{fmt_str}" }
+                                    }
+                                }
+                            }
+                        },
+                        config::CaptureSource::Window => rsx! {
+                            div { class: "form-group",
+                                label { class: "form-label", "Target Window" }
+                                select {
+                                    class: "form-control",
+                                    value: "{(config.capture.window_id)()}",
+                                    onchange: move |evt| {
+                                        if let Ok(wid) = evt.value().parse::<usize>() {
+                                            config.capture.window_id.set(wid as usize);
+                                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateWindow(wid));
+                                        }
+                                    },
+                                    for win in windows.read().iter() {
+                                        option { 
+                                            value: "{win.id().unwrap_or_default()}", 
+                                            "{win.title().unwrap_or_default()}" 
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

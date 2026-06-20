@@ -1,52 +1,53 @@
-use dioxus::prelude::*;
 use crate::Route;
-use crate::{globals, config};
+use crate::{config, globals};
+use dioxus::prelude::*;
 
 #[component]
 pub fn Home() -> Element {
     let nav = use_navigator();
-    let handle_keydown = move |evt: KeyboardEvent| {
-        match evt.key() {
-            Key::Escape => {
-                nav.push(Route::Dashboard {  });
-            },
-            _ => {}
+    let handle_keydown = move |evt: KeyboardEvent| match evt.key() {
+        Key::Escape => {
+            nav.push(Route::Dashboard {});
         }
+        _ => {}
     };
     let cap_status = use_context::<globals::Cap>();
     let config = use_context::<config::Config>();
     rsx! {
         div {
+            onmounted: move |evt| {
+                _ = evt.set_focus(true);
+            },
             tabindex: "0",
             autofocus: true,
             onkeydown: handle_keydown,
-            
-            class: "home-container", 
-            style: "outline: none;", 
+
+            class: "home-container",
+            style: "outline: none;",
 
             div {
                 class: "video-view-container",
-                
+
                 if (config.view.home.dual_display)() {
-                    div { 
+                    div {
                         class: "video-card dual",
-                        div { 
-                            class: "video-badge", 
+                        div {
+                            class: "video-badge",
                             span { class: "live-dot" }
-                            "Original Feed" 
+                            "Original Feed"
                         }
                         img {
                             class: "video-image",
                             src: "{cap_status.original_image_src}",
                         }
                     }
-                    
-                    div { 
+
+                    div {
                         class: "video-card dual",
-                        div { 
-                            class: "video-badge", 
+                        div {
+                            class: "video-badge",
                             span { class: "live-dot" }
-                            "AI Inference" 
+                            "AI Inference"
                         }
                         img {
                             class: "video-image",
@@ -54,12 +55,12 @@ pub fn Home() -> Element {
                         }
                     }
                 } else {
-                    div { 
+                    div {
                         class: "video-card single",
-                        div { 
-                            class: "video-badge", 
+                        div {
+                            class: "video-badge",
                             span { class: "live-dot" }
-                            "AI Inference" 
+                            "AI Inference"
                         }
                         img {
                             class: "video-image",

@@ -1,27 +1,22 @@
-use dioxus::prelude::*;
-use v4l::{
-    context,
-    video::Capture
-};
-use crate::Route;
-use crate::globals;
-use crate::config;
 use crate::capture;
-use crate::model;
-use tokio::time::sleep;
-use std::time;
 use crate::components::*;
+use crate::config;
+use crate::globals;
+use crate::model;
+use crate::Route;
+use dioxus::prelude::*;
+use std::time;
+use tokio::time::sleep;
+use v4l::{context, video::Capture};
 
 #[component]
 pub fn Settings() -> Element {
     let nav = use_navigator();
-    let handle_keydown = move |evt: KeyboardEvent| {
-        match evt.key() {
-            Key::Escape => {
-                nav.push(Route::Home {  });
-            },
-            _ => {}
+    let handle_keydown = move |evt: KeyboardEvent| match evt.key() {
+        Key::Escape => {
+            nav.push(Route::Home {});
         }
+        _ => {}
     };
 
     let mut devices = use_signal(|| vec![]);
@@ -59,6 +54,9 @@ pub fn Settings() -> Element {
 
     rsx! {
         div {
+            onmounted: move |evt| {
+                _ = evt.set_focus(true);
+            },
             tabindex: "0",
             autofocus: true,
             onkeydown: handle_keydown,
@@ -80,10 +78,10 @@ pub fn Settings() -> Element {
                                 config::CaptureSource::Window => "Window",
                             },
                             onchange: move |evt| {
-                                let src = if evt.value() == "Window" { 
-                                    config::CaptureSource::Window 
-                                } else { 
-                                    config::CaptureSource::Camera 
+                                let src = if evt.value() == "Window" {
+                                    config::CaptureSource::Window
+                                } else {
+                                    config::CaptureSource::Camera
                                 };
                                 config.capture.source.set(src);
                                 let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateSource(src));
@@ -121,9 +119,9 @@ pub fn Settings() -> Element {
                                         let len = bytes.len().min(4);
                                         format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
 
-                                        let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt { 
-                                            image_format: format_arr, 
-                                            resolution: (config.capture.resolution)() 
+                                        let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt {
+                                            image_format: format_arr,
+                                            resolution: (config.capture.resolution)()
                                         });
                                         current_format.set(bytes);
                                     },
@@ -146,9 +144,9 @@ pub fn Settings() -> Element {
                                         }
                                     },
                                     for win in windows.read().iter() {
-                                        option { 
-                                            value: "{win.id().unwrap_or_default()}", 
-                                            "{win.title().unwrap_or_default()}" 
+                                        option {
+                                            value: "{win.id().unwrap_or_default()}",
+                                            "{win.title().unwrap_or_default()}"
                                         }
                                     }
                                 }
@@ -193,10 +191,10 @@ pub fn Settings() -> Element {
             div {
                 class: "card",
                 label { class: "form-label", "Crop Area (TL & BR)" }
-                
+
                 div {
                     style: "display: flex; gap: 15px; align-items: flex-end;",
-                    
+
                     div {
                         class: "grid-4",
                         input { class: "form-control", r#type: "number", placeholder: "X1", value: "{(temp_crop_coords)().0.0}", oninput: move |evt| {
@@ -225,9 +223,9 @@ pub fn Settings() -> Element {
                         class: "btn btn-primary",
                         onclick: move |_| {
                             let new_coords = (temp_crop_coords)();
-                            
+
                             config.capture.crop_coords.set(new_coords);
-                            
+
                             let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCrop(new_coords));
                         },
                         "Apply Crop"

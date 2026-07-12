@@ -1,8 +1,10 @@
 use crate::globals;
+use crate::notification::AppNotifications;
 use crate::Route;
 use dioxus::prelude::*;
 use std::fs;
 use std::path::PathBuf;
+use tracing::{info, error as log_error};
 
 #[component]
 pub fn Models() -> Element {
@@ -80,32 +82,45 @@ pub fn Models() -> Element {
             return;
         }
 
+        let mut notifs = use_context::<AppNotifications>();
         let final_name = proposed_name.clone();
 
         let mut target_dir = global_models.models_folder_path.read().clone();
         target_dir.push(&final_name);
 
         if let Err(e) = fs::create_dir_all(&target_dir) {
-            eprintln!("Failed to create model directory: {}", e);
+            log_error!("Failed to create model directory: {}", e);
+            notifs.error(format!("Failed to create model directory: {}", e));
             return;
         }
 
         if let Some(onnx) = onnx_path.read().as_ref() {
             let mut target_onnx = target_dir.clone();
             target_onnx.push(final_name.clone() + ".onnx");
-            if let Err(e) = fs::copy(onnx, target_onnx) {
-                eprintln!("Failed to copy .onnx: {}", e);
+            if let Err(e) = fs::copy(onnx, &target_onnx) {
+                log_error!("Failed to copy .onnx file: {}", e);
+                notifs.error(format!("Failed to copy .onnx file: {}", e));
+                return;
             }
+            info!("Model architecture imported: {:?}", target_onnx);
         }
 
         if let Some(data) = data_path.read().as_ref() {
-            let mut target_data = target_dir.clone();
-            target_data.push(data.file_name().unwrap());
-            if let Err(e) = fs::copy(data, target_data) {
-                eprintln!("Failed to copy .onnx.data: {}", e);
+            if let Some(file_name) = data.file_name() {
+                let mut target_data = target_dir.clone();
+                target_data.push(file_name);
+                if let Err(e) = fs::copy(data, &target_data) {
+                    log_error!("Failed to copy .onnx.data file: {}", e);
+                    notifs.error(format!("Failed to copy weights file: {}", e));
+                    return;
+                }
+                info!("Model weights imported: {:?}", target_data);
+            } else {
+                notifs.warning("Invalid weights filename, skipped".to_string());
             }
         }
 
+        notifs.info(format!("Model '{}' imported successfully", final_name));
         global_models.model_folder_paths.write().push(target_dir);
 
         onnx_path.set(None);

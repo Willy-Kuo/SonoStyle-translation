@@ -1,6 +1,6 @@
 [capture]
-source = "Window"
-window_id = 0
+source = "Camera"
+window_id = 29360170
 device_idx = 0
 resolution = [
     1280,

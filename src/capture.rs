@@ -1,4 +1,3 @@
-use anyhow::Context;
 use base64::{engine::general_purpose, Engine as _};
 use std::{thread, time};
 use std::string::String;
@@ -13,9 +12,11 @@ use ndarray::{
 use ort::{
     value::TensorRef
 };
+use tracing::{warn, error as log_error, debug};
 
 use crate::{
     config,
+    error::CaptureError,
     model::Model
 };
 
@@ -47,10 +48,11 @@ impl Decompressor {
         }
     }
 
-    pub fn decompress(&self, frame_data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    pub fn decompress(&self, frame_data: &[u8]) -> Result<Vec<u8>, CaptureError> {
         match &self.format {
             b"MJPG" => {
-                let img = turbojpeg::decompress(frame_data, turbojpeg::PixelFormat::RGB)?;
+                let img = turbojpeg::decompress(frame_data, turbojpeg::PixelFormat::RGB)
+                    .map_err(|e| CaptureError::FrameDecode(format!("MJPG decode failed: {}", e)))?;
                 Ok(img.pixels)
             },
             b"YUYV" => {
@@ -74,7 +76,7 @@ impl Decompressor {
                 );
                 Ok(rgb_pixels)
             },
-            _ => Err(anyhow::anyhow!(""))
+            _ => Err(CaptureError::UnsupportedFormat { format: self.format })
         }
     }
 }
@@ -90,7 +92,7 @@ pub struct Cap {
 }
 
 impl Cap {
-    pub fn new(model: Model) -> anyhow::Result<Self> {
+    pub fn new(model: Model) -> Result<Self, CaptureError> {
         let config = use_context::<config::Config>();
         let source_type = (config.capture.source)();
         let device_idx = (config.capture.device_idx)();
@@ -98,14 +100,30 @@ impl Cap {
         let resolution = (config.capture.resolution)();
         let crop_coords = (config.capture.crop_coords)();
         let dev = v4l::Device::new(device_idx)
-            .context(format!("無法開啟裝置 index {}", device_idx))?;
+            .map_err(|e| CaptureError::DeviceOpen {
+                device_idx,
+                reason: e.to_string(),
+            })?;
 
-        let fourcc = dev.enum_formats()?[0].fourcc;
+        let fourcc = dev.enum_formats()
+            .map_err(|e| CaptureError::DeviceOpen {
+                device_idx,
+                reason: format!("Failed to enumerate formats: {}", e),
+            })?
+            .first()
+            .ok_or_else(|| CaptureError::DeviceOpen {
+                device_idx,
+                reason: "Device does not support any image format".to_string(),
+            })?
+            .fourcc;
+
         if let Ok(mut fmt) = dev.format() {
             fmt.width = resolution.0;
             fmt.height = resolution.1;
             fmt.fourcc = fourcc;
-            let _ = dev.set_format(&fmt)?;
+            if let Err(e) = dev.set_format(&fmt) {
+                warn!("Failed to set device format (non-fatal): {}", e);
+            }
         }
 
         let decompressor = Decompressor::new(fourcc.repr, resolution);
@@ -113,26 +131,43 @@ impl Cap {
         Ok(Cap { source_type, device: Some(dev), window_id, resolution, crop_coords, decompressor, model })
     }
 
-    fn update_cap_fmt(&mut self, dev: &v4l::Device, image_format: [u8; 4], resolution: (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
-        let mut fmt = dev.format()?;
+    fn update_cap_fmt(&mut self, dev: &v4l::Device, image_format: [u8; 4], resolution: (u32, u32)) -> Result<(), CaptureError> {
+        let mut fmt = dev.format()
+            .map_err(|e| CaptureError::DeviceOpen {
+                device_idx: 0,
+                reason: format!("Failed to read device format: {}", e),
+            })?;
         fmt.width = resolution.0;
         fmt.height = resolution.1;
         fmt.fourcc = v4l::FourCC::new(&image_format);
-        dev.set_format(&fmt)?;
+        dev.set_format(&fmt)
+            .map_err(|e| CaptureError::DeviceOpen {
+                device_idx: 0,
+                reason: format!("Failed to set device format: {}", e),
+            })?;
         self.resolution = resolution;
         self.decompressor = Decompressor::new(image_format, resolution);
         Ok(())
     }
 
-    fn update_device(&mut self, device_idx: usize, resolution: (u32, u32)) -> anyhow::Result<v4l::Device> {
+    fn update_device(&mut self, device_idx: usize, resolution: (u32, u32)) -> Result<v4l::Device, CaptureError> {
         let mut dev = v4l::Device::new(device_idx)
-            .context(format!("無法開啟裝置 index {}", device_idx))?;
-        let fmt = dev.format()?;
+            .map_err(|e| CaptureError::DeviceOpen {
+                device_idx,
+                reason: e.to_string(),
+            })?;
+        let fmt = dev.format()
+            .map_err(|e| CaptureError::DeviceOpen {
+                device_idx,
+                reason: format!("Failed to read device format: {}", e),
+            })?;
 
         let mut fourcc = [0u8; 4];
         fourcc.copy_from_slice(&fmt.fourcc.repr);
 
-        let _ = self.update_cap_fmt(&mut dev, fourcc, resolution);
+        if let Err(e) = self.update_cap_fmt(&mut dev, fourcc, resolution) {
+            warn!("Device format update failed (non-fatal): {}", e);
+        }
         Ok(dev)
     }
 
@@ -147,7 +182,7 @@ impl Cap {
         img_view: &ArrayView3<u8>,
         tx: &tokio::sync::mpsc::UnboundedSender<CapMsg>,
         model_latency: &mut f64
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), CaptureError> {
         let cropped_array = self.crop(&img_view, self.crop_coords.0, self.crop_coords.1);
                     
         let height = cropped_array.shape()[0];
@@ -156,14 +191,20 @@ impl Cap {
         let input_tensor = self.model.preprocess(&cropped_array.view());
 
         let model_latency_start = time::Instant::now();
-        let outputs = self.model.session.run(ort::inputs![TensorRef::from_array_view(&input_tensor)?])?;
+        let outputs = self.model.session.run(
+            ort::inputs![TensorRef::from_array_view(&input_tensor)
+                .map_err(|e| CaptureError::FrameProcessing(format!("Failed to create TensorRef: {}", e)))?]
+        ).map_err(|e| CaptureError::FrameProcessing(format!("Model inference failed: {}", e)))?;
         *model_latency = model_latency_start.elapsed().as_millis() as f64;
 
-        let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
+        let (shape, data) = outputs[0].try_extract_tensor::<f32>()
+            .map_err(|e| CaptureError::FrameProcessing(format!("Failed to extract output tensor: {}", e)))?;
         let shape_usize: Vec<usize> = shape.iter().map(|&x| x as usize).collect();
-        let output_view = ndarray::ArrayView::from_shape(ndarray::IxDyn(&shape_usize), data)?;
+        let output_view = ndarray::ArrayView::from_shape(ndarray::IxDyn(&shape_usize), data)
+            .map_err(|e| CaptureError::FrameProcessing(format!("Output tensor reshape failed: {}", e)))?;
 
-        let output_u8 = Model::postprocess(output_view)?;
+        let output_u8 = Model::postprocess(output_view)
+            .map_err(|e| CaptureError::FrameProcessing(format!("Postprocessing failed: {}", e)))?;
         let flat_data = output_u8.as_standard_layout().into_owned().into_raw_vec_and_offset().0;
 
         let shape = output_u8.shape();
@@ -183,7 +224,8 @@ impl Cap {
             pitch: pitch,
             height: predicted_h as usize,
             format: pixel_format,
-        }, 85, subsamp)?;
+        }, 85, subsamp)
+            .map_err(|e| CaptureError::FrameProcessing(format!("Predicted image JPEG compression failed: {}", e)))?;
 
         let original_jpeg_data = turbojpeg::compress(turbojpeg::Image {
             pixels: &cropped_array.as_standard_layout().as_slice().unwrap(),
@@ -191,7 +233,8 @@ impl Cap {
             pitch: 3 * (width as usize),
             height: height as usize,
             format: turbojpeg::PixelFormat::RGB,
-        }, 85, turbojpeg::Subsamp::Sub2x2)?;
+        }, 85, turbojpeg::Subsamp::Sub2x2)
+            .map_err(|e| CaptureError::FrameProcessing(format!("Original image JPEG compression failed: {}", e)))?;
 
         let b64 = general_purpose::STANDARD.encode(&jpeg_data);
         let b64_original = general_purpose::STANDARD.encode(&original_jpeg_data);
@@ -209,15 +252,18 @@ impl Cap {
         cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>
     ) {
         thread::spawn(move || {
-            let _ = self.run_loop(tx, cmd_rx);
+            if let Err(e) = self.run_loop(&tx, cmd_rx) {
+                log_error!("Capture loop terminated unexpectedly: {}", e);
+                let _ = tx.send(CapMsg::Error(format!("Capture loop terminated unexpectedly: {}", e)));
+            }
         });
     }
 
     fn run_loop(
         &mut self,
-        tx: tokio::sync::mpsc::UnboundedSender<CapMsg>,
+        tx: &tokio::sync::mpsc::UnboundedSender<CapMsg>,
         mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut stream_opt: Option<MmapStream> = None;
 
         let _ = Model::init();
@@ -240,6 +286,8 @@ impl Cap {
                                 self.device = Some(dev);
                             },
                             Err(e) => {
+                                log_error!("Failed to switch capture device: {}", e);
+                                let _ = tx.send(CapMsg::Error(format!("Failed to switch capture device: {}", e)));
                                 self.device = None;
                                 continue;
                             }
@@ -251,7 +299,10 @@ impl Cap {
                     CapCommand::UpdateCapFmt {image_format, resolution} => {
                         stream_opt = None;
                         if let Some(dev) = self.device.take() {
-                            let _ = self.update_cap_fmt(&dev, image_format, resolution);
+                            if let Err(e) = self.update_cap_fmt(&dev, image_format, resolution) {
+                                log_error!("Failed to update image format: {}", e);
+                                let _ = tx.send(CapMsg::Error(format!("Failed to update image format: {}", e)));
+                            }
                             
                             self.device = Some(dev);
                         }
@@ -272,6 +323,7 @@ impl Cap {
                                     stream_opt = Some(s);
                                 },
                                 Err(e) => {
+                                    debug!("Stream init pending: {}", e);
                                     thread::sleep(time::Duration::from_secs(1));
                                 }
                             }
@@ -283,29 +335,61 @@ impl Cap {
                     if let Some(stream) = &mut stream_opt {
                         let (frame_data, _) = stream.next()?;
                         
-                        if let Ok(rgb_pixels) = self.decompressor.decompress(frame_data) {
-                            let img_view = ArrayView3::from_shape((self.resolution.1 as usize, self.resolution.0 as usize, 3), &rgb_pixels)?;
-                            self.process_and_send_frame(&img_view, &tx, &mut model_latency)?;
+                        match self.decompressor.decompress(frame_data) {
+                            Ok(rgb_pixels) => {
+                                match ArrayView3::from_shape((self.resolution.1 as usize, self.resolution.0 as usize, 3), &rgb_pixels) {
+                                    Ok(img_view) => {
+                                        if let Err(e) = self.process_and_send_frame(&img_view, tx, &mut model_latency) {
+                                            log_error!("Frame processing failed: {}", e);
+                                            let _ = tx.send(CapMsg::Error(format!("{}", e)));
+                                        }
+                                    },
+                                    Err(e) => {
+                                        warn!("Invalid frame shape: {}", e);
+                                    }
+                                }
+                            },
+                            Err(e) => {
+                                warn!("Frame decode failed: {}", e);
+                            }
                         }
                     }
                 },
                 config::CaptureSource::Window => {
-                    if let Ok(windows) = xcap::Window::all() {
-                        if let Some(target_window) = windows.into_iter().find(|w| w.id().unwrap_or_default() == self.window_id as u32) {
-                            if let Ok(rgba_image) = target_window.capture_image() {
-                                let w = rgba_image.width() as usize;
-                                let h = rgba_image.height() as usize;
-                                
-                                // 丟棄 Alpha 通道，轉換為 RGB
-                                let mut rgb_pixels = Vec::with_capacity(w * h * 3);
-                                for pixel in rgba_image.pixels() {
-                                    rgb_pixels.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
-                                }
+                    match xcap::Window::all() {
+                        Ok(windows) => {
+                            if let Some(target_window) = windows.into_iter().find(|w| w.id().unwrap_or_default() == self.window_id as u32) {
+                                match target_window.capture_image() {
+                                    Ok(rgba_image) => {
+                                        let w = rgba_image.width() as usize;
+                                        let h = rgba_image.height() as usize;
+                                        
+                                        // 丟棄 Alpha 通道，轉換為 RGB
+                                        let mut rgb_pixels = Vec::with_capacity(w * h * 3);
+                                        for pixel in rgba_image.pixels() {
+                                            rgb_pixels.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
+                                        }
 
-                                if let Ok(img_view) = ArrayView3::from_shape((h, w, 3), &rgb_pixels) {
-                                    self.process_and_send_frame(&img_view, &tx, &mut model_latency)?;
+                                        match ArrayView3::from_shape((h, w, 3), &rgb_pixels) {
+                                            Ok(img_view) => {
+                                                if let Err(e) = self.process_and_send_frame(&img_view, tx, &mut model_latency) {
+                                                    log_error!("Window capture frame processing failed: {}", e);
+                                                    let _ = tx.send(CapMsg::Error(format!("{}", e)));
+                                                }
+                                            },
+                                            Err(e) => {
+                                                warn!("Window capture frame shape invalid: {}", e);
+                                            }
+                                        }
+                                    },
+                                    Err(e) => {
+                                        debug!("Window capture failed: {}", e);
+                                    }
                                 }
                             }
+                        },
+                        Err(e) => {
+                            warn!("Failed to enumerate windows: {}", e);
                         }
                     }
                 }
@@ -318,6 +402,5 @@ impl Cap {
                 last_instant = time::Instant::now();
             }
         }
-        Ok(())
     }
 }

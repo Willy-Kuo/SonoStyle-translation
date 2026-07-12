@@ -4,6 +4,32 @@ use std::{
     fs,
     str
 };
+use tracing::{info, warn, error as log_error};
+
+use crate::error::ConfigError;
+
+/// Read and deserialize a TOML file. Returns a typed `Result` instead of panicking.
+pub fn read_toml<T: for<'a> Deserialize<'a>>(path: &str) -> Result<T, ConfigError> {
+    let content = fs::read_to_string(path).map_err(|e| ConfigError::ReadFailed {
+        path: path.to_string(),
+        reason: e.to_string(),
+    })?;
+    let data: T = toml::from_str(&content).map_err(|e| ConfigError::ParseFailed {
+        path: path.to_string(),
+        reason: e.to_string(),
+    })?;
+    Ok(data)
+}
+
+/// Serialize and write a value to a TOML file. Returns a typed `Result` instead of panicking.
+pub fn write_toml<T: Serialize>(path: &str, content: &T) -> Result<(), ConfigError> {
+    let toml_string = toml::to_string_pretty(content).map_err(|e| ConfigError::SerializeFailed(e.to_string()))?;
+    fs::write(path, toml_string).map_err(|e| ConfigError::WriteFailed {
+        path: path.to_string(),
+        reason: e.to_string(),
+    })?;
+    Ok(())
+}
 
 pub fn init_config_state(config_path: String) {
     let config = Config::new(&config_path);
@@ -32,19 +58,10 @@ pub fn init_config_state(config_path: String) {
             model: ModelData {  }
         };
 
-        let _ = write_toml(&path_for_effect, &data);
+        if let Err(e) = write_toml(&path_for_effect, &data) {
+            log_error!("Failed to save config file: {}", e);
+        }
     });
-}
-
-pub fn read_toml<T: for<'a> Deserialize<'a>>(path: &str) -> T{
-    let content = fs::read_to_string(path).expect("");
-    let data: T = toml::from_str(&content).expect("");
-    data
-}
-
-pub fn write_toml<T: Serialize>(path: &str, content: &T) {
-    let toml_string = toml::to_string_pretty(content).expect("");
-    let _ = fs::write(path, toml_string);
 }
 
 #[derive(Clone, Copy)]
@@ -61,8 +78,19 @@ struct ConfigData {
 }
 
 impl Config {
+    /// Create a new Config from TOML file. If the file is missing or malformed,
+    /// fall back to sensible defaults and log a warning.
     pub fn new(path: &str) -> Self {
-        let data: ConfigData = read_toml(path);
+        let data: ConfigData = match read_toml(path) {
+            Ok(d) => {
+                info!("Config file loaded: {}", path);
+                d
+            }
+            Err(e) => {
+                warn!("Failed to load config, using defaults: {}", e);
+                ConfigData::default()
+            }
+        };
         Self {
             capture: Capture { 
                 source: Signal::new(data.capture.source),
@@ -78,6 +106,27 @@ impl Config {
             },
             model: Model {
             }
+        }
+    }
+}
+
+impl Default for ConfigData {
+    fn default() -> Self {
+        Self {
+            capture: CaptureData {
+                source: CaptureSource::Camera,
+                window_id: 0,
+                device_idx: 0,
+                resolution: (640, 480),
+                crop_coords: ((0, 0), (640, 480)),
+            },
+            view: ViewData {
+                home: HomeData { dual_display: false },
+                settings: SettingsData { current_model: String::new() },
+                dashboard: DashboardData {},
+                models: ModelsData {},
+            },
+            model: ModelData {},
         }
     }
 }

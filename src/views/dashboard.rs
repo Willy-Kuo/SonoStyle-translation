@@ -1,10 +1,12 @@
 use crate::globals;
+use crate::notification::AppNotifications;
 use crate::Route;
 use dioxus::prelude::*;
 use nvml_wrapper::Nvml;
 use std::time;
 use sysinfo::System;
 use tokio::time::sleep;
+use tracing::{warn, error as log_error};
 
 #[component]
 pub fn Dashboard() -> Element {
@@ -16,23 +18,59 @@ pub fn Dashboard() -> Element {
         _ => {}
     };
 
+    let mut gpu_available = use_signal(|| true);
+
     use_hook(|| {
         spawn(async move {
             let mut sys = System::new_all();
             let mut sys_status = use_context::<globals::Sys>();
-            let nvml = Nvml::init().expect("");
-            let device = nvml.device_by_index(0).expect("");
+            let mut notifs = use_context::<AppNotifications>();
+
+            // Graceful NVML initialization – degrade instead of panicking
+            let nvml_opt = match Nvml::init() {
+                Ok(nvml) => {
+                    // Verify we can access at least one GPU device
+                    match nvml.device_by_index(0) {
+                        Ok(_) => Some(nvml),
+                        Err(e) => {
+                            warn!("GPU device query failed: {}", e);
+                            notifs.warning(format!("GPU monitoring unavailable: {}", e));
+                            gpu_available.set(false);
+                            None
+                        }
+                    }
+                },
+                Err(e) => {
+                    warn!("NVML initialization failed: {}", e);
+                    notifs.warning(format!("GPU monitoring unavailable (NVML init failed): {}", e));
+                    gpu_available.set(false);
+                    None
+                }
+            };
 
             loop {
                 sys.refresh_all();
-                let vram_info = device.memory_info().expect("");
 
+                // RAM is always available
                 sys_status
                     .total_memory
                     .set(sys.total_memory() / 1024 / 1024);
                 sys_status.used_memory.set(sys.used_memory() / 1024 / 1024);
-                sys_status.total_vram.set(vram_info.total / 1024 / 1024);
-                sys_status.used_vram.set(vram_info.used / 1024 / 1024);
+
+                // VRAM only when NVML is available
+                if let Some(ref nvml) = nvml_opt {
+                    if let Ok(device) = nvml.device_by_index(0) {
+                        match device.memory_info() {
+                            Ok(vram_info) => {
+                                sys_status.total_vram.set(vram_info.total / 1024 / 1024);
+                                sys_status.used_vram.set(vram_info.used / 1024 / 1024);
+                            },
+                            Err(e) => {
+                                log_error!("GPU VRAM query failed: {}", e);
+                            }
+                        }
+                    }
+                }
 
                 sleep(time::Duration::from_secs(1)).await;
             }
@@ -57,6 +95,8 @@ pub fn Dashboard() -> Element {
     } else {
         0.0
     };
+
+    let is_gpu_available = (gpu_available)();
 
     rsx! {
         div {
@@ -95,14 +135,22 @@ pub fn Dashboard() -> Element {
                 div {
                     class: "grid-2",
 
-                    div { class: "stat-card",
-                        div { class: "stat-value", "{vram_used}", span { style: "font-size: 16px; color: var(--text-muted);", " / {vram_total} MB" } }
-                        div { class: "stat-label", "VRAM Usage" }
-                        div { class: "progress-container",
-                            div {
-                                class: format!("progress-bar {}", if vram_pct > 90.0 { "danger" } else if vram_pct > 75.0 { "warning" } else { "" }),
-                                style: "width: {vram_pct}%;"
+                    if is_gpu_available {
+                        div { class: "stat-card",
+                            div { class: "stat-value", "{vram_used}", span { style: "font-size: 16px; color: var(--text-muted);", " / {vram_total} MB" } }
+                            div { class: "stat-label", "VRAM Usage" }
+                            div { class: "progress-container",
+                                div {
+                                    class: format!("progress-bar {}", if vram_pct > 90.0 { "danger" } else if vram_pct > 75.0 { "warning" } else { "" }),
+                                    style: "width: {vram_pct}%;"
+                                }
                             }
+                        }
+                    } else {
+                        div { class: "stat-card",
+                            div { class: "stat-value", style: "font-size: 20px; color: var(--text-muted);", "N/A" }
+                            div { class: "stat-label", "VRAM Usage" }
+                            div { style: "font-size: 12px; color: var(--warning); margin-top: 8px;", "⚠ GPU monitoring unavailable" }
                         }
                     }
 

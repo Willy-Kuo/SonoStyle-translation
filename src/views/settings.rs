@@ -3,10 +3,12 @@ use crate::components::*;
 use crate::config;
 use crate::globals;
 use crate::model;
+use crate::notification::AppNotifications;
 use crate::Route;
 use dioxus::prelude::*;
 use std::time;
 use tokio::time::sleep;
+use tracing::{warn, error as log_error};
 use v4l::{context, video::Capture};
 
 #[component]
@@ -34,7 +36,12 @@ pub fn Settings() -> Element {
         spawn(async move {
             loop {
                 devices.set(context::enum_devices());
-                windows.set(xcap::Window::all().unwrap());
+                match xcap::Window::all() {
+                    Ok(wins) => windows.set(wins),
+                    Err(e) => {
+                        warn!("Failed to enumerate windows: {}", e);
+                    }
+                }
                 sleep(time::Duration::from_secs(1)).await;
             }
         })
@@ -99,8 +106,17 @@ pub fn Settings() -> Element {
                                     class: "form-control",
                                     value: "{config.capture.device_idx}",
                                     onchange: move |evt| {
-                                        config.capture.device_idx.set(evt.value().parse::<usize>().expect(""));
-                                        let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: (config.capture.device_idx)(), resolution: (config.capture.resolution)()});
+                                        let mut notifs = use_context::<AppNotifications>();
+                                        match evt.value().parse::<usize>() {
+                                            Ok(idx) => {
+                                                config.capture.device_idx.set(idx);
+                                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: idx, resolution: (config.capture.resolution)()});
+                                            },
+                                            Err(e) => {
+                                                log_error!("Device index parse failed: {}", e);
+                                                notifs.error(format!("Invalid device index: {}", evt.value()));
+                                            }
+                                        }
                                     },
                                     for device in devices.read().iter() {
                                         option { value: device.index(), "{device.index()} - {device.name().unwrap_or_default()}" }
@@ -164,8 +180,17 @@ pub fn Settings() -> Element {
                         class: "form-control",
                         value: "{config.view.settings.current_model}",
                         onchange: move |evt| {
-                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(model::Model::new(evt.value()).unwrap()));
-                            config.view.settings.current_model.set(evt.value());
+                            let mut notifs = use_context::<AppNotifications>();
+                            match model::Model::new(evt.value()) {
+                                Ok(new_model) => {
+                                    let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(new_model));
+                                    config.view.settings.current_model.set(evt.value());
+                                },
+                                Err(e) => {
+                                    log_error!("Model switch failed: {}", e);
+                                    notifs.error(format!("Failed to load model: {}", e));
+                                }
+                            }
                         },
                         for path in models_status.model_folder_paths.read().iter() {
                             if let (Some(folder_path), Some(folder_name)) = (path.to_str(), path.file_name()) {

@@ -4,6 +4,9 @@ use ort::{
     ep
 };
 use ndarray::{Array3, Array4, ArrayView3, ArrayViewD};
+use tracing::{info, error as log_error};
+
+use crate::error::ModelError;
 
 pub struct Model {
     pub session: Session,
@@ -13,17 +16,32 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(model_path: String) -> anyhow::Result<Self>{
-        let session = Session::builder()?
-            .with_intra_threads(4).expect("")
+    pub fn new(model_path: String) -> Result<Self, ModelError> {
+        if !std::path::Path::new(&model_path).exists() {
+            return Err(ModelError::FileNotFound { path: model_path });
+        }
+
+        let session = Session::builder()
+            .map_err(|e| ModelError::SessionInit(format!("Failed to create SessionBuilder: {}", e)))?
+            .with_intra_threads(4)
+            .map_err(|e| ModelError::SessionInit(format!("Failed to set intra_threads: {}", e)))?
             .with_execution_providers([
                 ep::TensorRTExecutionProvider::default()
                     .build(),
                 ep::CUDAExecutionProvider::default().build()
-            ]).expect("")
-            .commit_from_file(&model_path)?;
-        let input_shape =  session.inputs()[0].dtype().tensor_shape().unwrap().to_vec();
-        let output_shape =  session.outputs()[0].dtype().tensor_shape().unwrap().to_vec();
+            ])
+            .map_err(|e| ModelError::SessionInit(format!("Failed to set ExecutionProvider: {}", e)))?
+            .commit_from_file(&model_path)
+            .map_err(|e| ModelError::SessionInit(format!("Failed to load model file '{}': {}", model_path, e)))?;
+
+        let input_shape = session.inputs()[0].dtype().tensor_shape()
+            .ok_or_else(|| ModelError::SessionInit("Failed to get input tensor shape".to_string()))?
+            .to_vec();
+        let output_shape = session.outputs()[0].dtype().tensor_shape()
+            .ok_or_else(|| ModelError::SessionInit("Failed to get output tensor shape".to_string()))?
+            .to_vec();
+
+        info!("Model loaded successfully: {} (input: {:?}, output: {:?})", model_path, input_shape, output_shape);
             
         Ok(
             Self {
@@ -36,7 +54,9 @@ impl Model {
     }
 
     pub fn init() {
-        init().commit();
+        if !init().commit() {
+            log_error!("ORT Runtime initialization failed");
+        }
     }
 
     pub fn preprocess(&self, input: &ArrayView3<u8>) -> Array4<f32> {
@@ -92,7 +112,7 @@ impl Model {
         input_nchw.as_standard_layout().into_owned()
     }
 
-    pub fn postprocess(output: ArrayViewD<f32>) -> anyhow::Result<Array3<u8>> {
+    pub fn postprocess(output: ArrayViewD<f32>) -> Result<Array3<u8>, ModelError> {
         let shape = output.shape();
         
         let (c, h, w) = if shape.len() == 4 {
@@ -101,7 +121,8 @@ impl Model {
             (shape[0], shape[1], shape[2])
         };
         
-        let output_chw = output.into_shape_with_order((c, h, w))?;
+        let output_chw = output.into_shape_with_order((c, h, w))
+            .map_err(|e| ModelError::Postprocess(format!("Reshape to CHW failed: {}", e)))?;
         
         let output_hwc = output_chw.permuted_axes([1, 2, 0]);
         

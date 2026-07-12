@@ -18,7 +18,10 @@ ort = { version = "2.0.0-rc.12", features = ["ndarray", "cuda", "tensorrt"] }
 rfd = "0.17.2"
 serde = "1.0.228"
 sysinfo = "0.38.0"
+thiserror = "2"
 tokio = "1.49.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "0.9.11"
 turbojpeg = "1.4.0"
 v4l = "0.14.0"

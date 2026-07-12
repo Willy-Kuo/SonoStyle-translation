@@ -1,4 +1,5 @@
 use tokio::sync::mpsc;
+use tracing::{info, error as log_error};
 
 use capture::Cap;
 mod capture;
@@ -7,12 +8,16 @@ use dioxus::prelude::*;
 use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
 
 use views::{Home, Navbar, Settings, Dashboard, Models};
+use components::ToastContainer;
+use notification::AppNotifications;
 
 mod components;
 mod views;
 mod globals;
 mod config;
 mod model;
+mod error;
+mod notification;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
@@ -38,6 +43,16 @@ const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 
 fn main() {
+    // Initialize structured logging
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+        )
+        .init();
+
+    info!("SonoStyle Translation starting...");
+
     let window = WindowBuilder::new()
         .with_inner_size(LogicalSize::new(1280.0, 720.0))
         .with_title("SonoStyle Translation");
@@ -57,15 +72,26 @@ fn App() -> Element {
     let _ = config::init_config_state("data/config.toml".to_string());
 
     use_future(move || async move {
-        let config = use_context::<config::Config>();
+        let _config = use_context::<config::Config>();
         let mut cap_status = use_context::<globals::Cap>();
+        let mut notifs = use_context::<AppNotifications>();
 
         let model_path = "G_AB.onnx".to_string();
         
-        let cap = match Cap::new(model::Model::new(model_path).expect("")) {
+        let model = match model::Model::new(model_path) {
+            Ok(m) => m,
+            Err(e) => {
+                log_error!("Model initialization failed: {}", e);
+                notifs.error(format!("Model initialization failed: {}", e));
+                return;
+            }
+        };
+
+        let cap = match Cap::new(model) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("無法初始化攝影機或模型: {:?}", e);
+                log_error!("Camera initialization failed: {}", e);
+                notifs.error(format!("Camera initialization failed: {}", e));
                 return;
             }
         };
@@ -82,7 +108,10 @@ fn App() -> Element {
                     status.predicted_image_src.set(b64);
                     status.original_image_src.set(b64_original);
                 },
-                capture::CapMsg::Error(err) => println!("Capture error: {}", err),
+                capture::CapMsg::Error(err) => {
+                    log_error!("Capture error: {}", err);
+                    notifs.error(format!("Capture error: {}", err));
+                },
                 capture::CapMsg::Status { fps, latency, model_latency } => {
                     status.fps.set(fps);
                     status.latency.set(latency);
@@ -98,5 +127,6 @@ fn App() -> Element {
         document::Link { rel: "stylesheet", href: THEME_CSS }
 
         Router::<Route> {}
+        ToastContainer {}
     }
 }

@@ -7,6 +7,7 @@ use std::{
     }
 };
 use crate::capture;
+use crate::notification::AppNotifications;
 
 pub fn init_global_state(){
     let model = Models::new();
@@ -15,6 +16,8 @@ pub fn init_global_state(){
     use_context_provider(|| cap);
     let sys = Sys::new();
     use_context_provider(|| sys);
+    let notifs = AppNotifications::new();
+    use_context_provider(|| notifs);
 }
 
 #[derive(Clone, Copy)]

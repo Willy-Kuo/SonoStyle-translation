@@ -1,4 +1,5 @@
 use crate::globals;
+use crate::log_buffer::LogBuffer;
 use crate::notification::AppNotifications;
 use crate::Route;
 use dioxus::prelude::*;
@@ -73,6 +74,19 @@ pub fn Dashboard() -> Element {
                 }
 
                 sleep(time::Duration::from_secs(1)).await;
+            }
+        });
+    });
+
+    // ── Log buffer polling ───────────────────────────────────────────────
+    let log_buf = use_context::<LogBuffer>();
+    let mut log_entries = use_signal(Vec::new);
+
+    use_hook(|| {
+        spawn(async move {
+            loop {
+                log_entries.set(log_buf.entries());
+                sleep(time::Duration::from_millis(500)).await;
             }
         });
     });
@@ -167,16 +181,55 @@ pub fn Dashboard() -> Element {
                 }
             }
 
+            // ── System Logs ──────────────────────────────────────────────
             div {
                 style: "
-                    height: 200px; background-color: #0B0F19; border: 1px solid var(--border-color);
+                    flex: 1; min-height: 200px; max-height: 300px;
+                    background-color: #0B0F19; border: 1px solid var(--border-color);
                     border-radius: 12px; padding: 15px; font-family: monospace; font-size: 13px;
                     color: var(--success); overflow-y: auto; box-shadow: inset 0 2px 4px rgba(0,0,0,0.5);
-                    margin-top: 20px;
+                    margin-top: 20px; display: flex; flex-direction: column;
                 ",
-                strong { style: "color: #fff; display: block; margin-bottom: 8px;", "System Logs" }
-                div { "> Ready and waiting for capture streams..." }
+
+                strong { style: "color: #fff; display: block; margin-bottom: 8px; flex-shrink: 0;", "System Logs" }
+
+                div {
+                    style: "flex: 1; overflow-y: auto;",
+
+                    if log_entries.read().is_empty() {
+                        div { style: "color: var(--text-muted);", "> Ready and waiting for capture streams..." }
+                    }
+
+                    for entry in log_entries.read().iter() {
+                        {
+                            let level_color = match entry.level {
+                                tracing::Level::ERROR => "#ff4d6a",
+                                tracing::Level::WARN  => "#ffb347",
+                                tracing::Level::INFO  => "#4fc3f7",
+                                tracing::Level::DEBUG => "#81c784",
+                                tracing::Level::TRACE => "#b0bec5",
+                            };
+                            let level_str = match entry.level {
+                                tracing::Level::ERROR => "ERROR",
+                                tracing::Level::WARN  => " WARN",
+                                tracing::Level::INFO  => " INFO",
+                                tracing::Level::DEBUG => "DEBUG",
+                                tracing::Level::TRACE => "TRACE",
+                            };
+                            rsx! {
+                                div {
+                                    style: "white-space: pre-wrap; word-break: break-all; line-height: 1.6;",
+                                    span { style: "color: #6c7a8d;", "{entry.timestamp} " }
+                                    span { style: "color: {level_color}; font-weight: bold;", "{level_str} " }
+                                    span { style: "color: #546e7a;", "{entry.target}: " }
+                                    span { style: "color: #cfd8dc;", "{entry.message}" }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
+

@@ -1,5 +1,7 @@
 use tokio::sync::mpsc;
 use tracing::{info, error as log_error};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use capture::Cap;
 mod capture;
@@ -10,6 +12,7 @@ use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
 use views::{Home, Navbar, Settings, Dashboard, Models};
 use components::ToastContainer;
 use notification::AppNotifications;
+use log_buffer::{LogBuffer, BufferLayer};
 
 mod components;
 mod views;
@@ -18,6 +21,7 @@ mod config;
 mod model;
 mod error;
 mod notification;
+mod log_buffer;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
@@ -42,13 +46,21 @@ const APP_CSS: Asset = asset!("/assets/styling/app.css");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 
+/// Global log buffer shared between the tracing layer and the UI.
+static LOG_BUFFER: std::sync::OnceLock<LogBuffer> = std::sync::OnceLock::new();
+
 fn main() {
-    // Initialize structured logging
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
-        )
+    // Create the shared log buffer and install a layered subscriber.
+    let log_buf = LogBuffer::new();
+    LOG_BUFFER.set(log_buf.clone()).ok();
+
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+
+    tracing_subscriber::registry()
+        .with(env_filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(BufferLayer::new(log_buf))
         .init();
 
     info!("SonoStyle Translation starting...");
@@ -70,6 +82,10 @@ fn main() {
 fn App() -> Element {
     let _ = globals::init_global_state();
     let _ = config::init_config_state("data/config.toml".to_string());
+
+    // Provide the global log buffer as a Dioxus context for the dashboard.
+    let log_buf = LOG_BUFFER.get().cloned().unwrap_or_else(LogBuffer::new);
+    use_context_provider(|| log_buf);
 
     use_future(move || async move {
         let _config = use_context::<config::Config>();

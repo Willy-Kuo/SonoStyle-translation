@@ -8,7 +8,7 @@ use crate::Route;
 use dioxus::prelude::*;
 use std::time;
 use tokio::time::sleep;
-use tracing::{warn, error as log_error};
+use tracing::{error as log_error, warn};
 use v4l::{context, video::Capture};
 
 #[component]
@@ -181,7 +181,7 @@ pub fn Settings() -> Element {
                         value: "{config.view.settings.current_model}",
                         onchange: move |evt| {
                             let mut notifs = use_context::<AppNotifications>();
-                            match model::Model::new(evt.value()) {
+                            match model::Model::new(evt.value().into()) {
                                 Ok(new_model) => {
                                     let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(new_model));
                                     config.view.settings.current_model.set(evt.value());

@@ -4,6 +4,8 @@
 //! error carries human-readable context and can be pattern-matched or displayed
 //! in the UI notification system.
 
+use std::path;
+
 use thiserror::Error;
 
 // ---------------------------------------------------------------------------
@@ -59,7 +61,7 @@ pub enum CaptureError {
 #[derive(Debug, Error)]
 pub enum ModelError {
     #[error("Model file not found: {path}")]
-    FileNotFound { path: String },
+    FileNotFound { path: path::PathBuf },
 
     #[error("Failed to create ONNX Runtime Session: {0}")]
     SessionInit(String),

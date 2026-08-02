@@ -1,15 +1,10 @@
-use dioxus::prelude::*;
-use tokio::sync::mpsc;
-use std::{
-    fs, 
-    path::{
-        PathBuf
-    }
-};
 use crate::capture;
 use crate::notification::AppNotifications;
+use dioxus::prelude::*;
+use std::{fs, path::PathBuf};
+use tokio::sync::mpsc;
 
-pub fn init_global_state(){
+pub fn init_global_state() {
     let model = Models::new();
     use_context_provider(|| model);
     let cap = Cap::new();
@@ -31,7 +26,7 @@ impl Models {
         let models_folder_path = PathBuf::from("data/models/");
 
         let mut model_folder_paths = Vec::new();
-        
+
         if let Ok(read_dir) = fs::read_dir(&models_folder_path) {
             for entry in read_dir {
                 if let Ok(entry) = entry {
@@ -42,7 +37,7 @@ impl Models {
 
         Self {
             models_folder_path: Signal::new(models_folder_path),
-            model_folder_paths: Signal::new(model_folder_paths)
+            model_folder_paths: Signal::new(model_folder_paths),
         }
     }
 }
@@ -54,18 +49,18 @@ pub struct Cap {
     pub fps: Signal<i32>,
     pub latency: Signal<f64>,
     pub model_latency: Signal<f64>,
-    pub cmd_tx: Signal<mpsc::UnboundedSender<capture::CapCommand>>
+    pub cmd_tx: Signal<mpsc::UnboundedSender<capture::CapCommand>>,
 }
 
 impl Cap {
-    pub fn new() -> Self{
+    pub fn new() -> Self {
         Self {
             predicted_image_src: Signal::new("data:image/png;base64,".to_string()),
             original_image_src: Signal::new("data:image/png;base64,".to_string()),
             fps: Signal::new(0),
             latency: Signal::new(0.0),
             model_latency: Signal::new(0.0),
-            cmd_tx: Signal::new(mpsc::unbounded_channel::<capture::CapCommand>().0)
+            cmd_tx: Signal::new(mpsc::unbounded_channel::<capture::CapCommand>().0),
         }
     }
 }
@@ -76,7 +71,7 @@ pub struct Sys {
     pub total_memory: Signal<u64>,
     pub used_memory: Signal<u64>,
     pub total_vram: Signal<u64>,
-    pub used_vram: Signal<u64>
+    pub used_vram: Signal<u64>,
 }
 
 impl Sys {
@@ -86,7 +81,7 @@ impl Sys {
             total_memory: Signal::new(0),
             used_memory: Signal::new(0),
             total_vram: Signal::new(0),
-            used_vram: Signal::new(0)
+            used_vram: Signal::new(0),
         }
     }
 }

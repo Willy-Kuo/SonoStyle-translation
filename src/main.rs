@@ -1,27 +1,29 @@
+use std::path;
+
 use tokio::sync::mpsc;
-use tracing::{info, error as log_error};
+use tracing::{error as log_error, info};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use capture::Cap;
 mod capture;
 
+use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
-use dioxus::desktop::{Config, WindowBuilder, LogicalSize};
 
-use views::{Home, Navbar, Settings, Dashboard, Models};
 use components::ToastContainer;
+use log_buffer::{BufferLayer, LogBuffer};
 use notification::AppNotifications;
-use log_buffer::{LogBuffer, BufferLayer};
+use views::{Dashboard, Home, Models, Navbar, Settings};
 
 mod components;
-mod views;
-mod globals;
 mod config;
-mod model;
 mod error;
-mod notification;
+mod globals;
 mod log_buffer;
+mod model;
+mod notification;
+mod views;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
@@ -29,7 +31,7 @@ enum Route {
     #[layout(Navbar)]
         #[route("/settings")]
         Settings {},
-        
+
         #[route("/Dashboard")]
         Dashboard {},
 
@@ -40,7 +42,6 @@ enum Route {
     #[route("/")]
     Home {}
 }
-
 
 const APP_CSS: Asset = asset!("/assets/styling/app.css");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
@@ -68,15 +69,10 @@ fn main() {
     let window = WindowBuilder::new()
         .with_inner_size(LogicalSize::new(1280.0, 720.0))
         .with_title("SonoStyle Translation");
-    let config = Config::new()
-        .with_window(window)
-        .with_menu(None); 
+    let config = Config::new().with_window(window).with_menu(None);
 
-    LaunchBuilder::new()
-        .with_cfg(config)
-        .launch(App);
+    LaunchBuilder::new().with_cfg(config).launch(App);
 }
-
 
 #[component]
 fn App() -> Element {
@@ -89,11 +85,19 @@ fn App() -> Element {
 
     use_future(move || async move {
         let _config = use_context::<config::Config>();
+        let models = use_context::<globals::Models>();
         let mut cap_status = use_context::<globals::Cap>();
         let mut notifs = use_context::<AppNotifications>();
 
-        let model_path = "G_AB.onnx".to_string();
-        
+        let mut model_path: path::PathBuf = path::PathBuf::new();
+        if let Some(model_folder_path) = (models.model_folder_paths)().first() {
+            if let Some(model_file_name) = model_folder_path.file_name() {
+                model_path = model_folder_path
+                    .join(model_file_name)
+                    .with_extension("onnx");
+            }
+        }
+
         let model = match model::Model::new(model_path) {
             Ok(m) => m,
             Err(e) => {
@@ -123,12 +127,16 @@ fn App() -> Element {
                 capture::CapMsg::Frame(b64, b64_original) => {
                     status.predicted_image_src.set(b64);
                     status.original_image_src.set(b64_original);
-                },
+                }
                 capture::CapMsg::Error(err) => {
                     log_error!("Capture error: {}", err);
                     notifs.error(format!("Capture error: {}", err));
-                },
-                capture::CapMsg::Status { fps, latency, model_latency } => {
+                }
+                capture::CapMsg::Status {
+                    fps,
+                    latency,
+                    model_latency,
+                } => {
                     status.fps.set(fps);
                     status.latency.set(latency);
                     status.model_latency.set(model_latency);

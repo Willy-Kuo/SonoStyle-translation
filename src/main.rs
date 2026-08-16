@@ -44,7 +44,6 @@ enum Route {
 }
 
 const APP_CSS: Asset = asset!("/assets/styling/app.css");
-const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 
 /// Global log buffer shared between the tracing layer and the UI.
@@ -147,7 +146,6 @@ fn App() -> Element {
 
     rsx! {
         document::Link { rel: "stylesheet", href: APP_CSS }
-        document::Link { rel: "stylesheet", href: TAILWIND_CSS }
         document::Link { rel: "stylesheet", href: THEME_CSS }
 
         Router::<Route> {}

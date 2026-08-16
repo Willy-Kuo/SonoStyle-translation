@@ -28,8 +28,8 @@ impl Model {
             .with_intra_threads(4)
             .map_err(|e| ModelError::SessionInit(format!("Failed to set intra_threads: {}", e)))?
             .with_execution_providers([
-                ep::TensorRTExecutionProvider::default().build(),
-                ep::CUDAExecutionProvider::default().build(),
+                ep::TensorRT::default().build().error_on_failure(),
+                ep::CUDA::default().build().error_on_failure(),
             ])
             .map_err(|e| {
                 ModelError::SessionInit(format!("Failed to set ExecutionProvider: {}", e))

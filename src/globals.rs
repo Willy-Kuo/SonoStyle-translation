@@ -1,3 +1,4 @@
+use crate::bootstrap::AppEnvironment;
 use crate::capture;
 use crate::notification::AppNotifications;
 use dioxus::prelude::*;
@@ -5,7 +6,10 @@ use std::{fs, path::PathBuf};
 use tokio::sync::mpsc;
 
 pub fn init_global_state() {
-    let model = Models::new();
+    let env_paths = AppEnvironment::new();
+    let app_paths = Signal::new(env_paths.clone());
+    use_context_provider(|| app_paths);
+    let model = Models::new(env_paths);
     use_context_provider(|| model);
     let cap = Cap::new();
     use_context_provider(|| cap);
@@ -19,11 +23,12 @@ pub fn init_global_state() {
 pub struct Models {
     pub models_folder_path: Signal<PathBuf>,
     pub model_folder_paths: Signal<Vec<PathBuf>>,
+    pub onnx_lib_path: Signal<PathBuf>,
 }
 
 impl Models {
-    pub fn new() -> Self {
-        let models_folder_path = PathBuf::from("data/models/");
+    pub fn new(app_paths: AppEnvironment) -> Self {
+        let models_folder_path = app_paths.data_dir.join("models");
 
         let mut model_folder_paths = Vec::new();
 
@@ -35,9 +40,20 @@ impl Models {
             }
         }
 
+        let onnx_lib_filename = if cfg!(target_os = "windows") {
+            "onnxruntime.dll"
+        } else {
+            "libonnxruntime.so"
+        };
+        let onnx_lib_path = app_paths
+            .libs_dir
+            .join("onnxruntime")
+            .join(onnx_lib_filename);
+
         Self {
             models_folder_path: Signal::new(models_folder_path),
             model_folder_paths: Signal::new(model_folder_paths),
+            onnx_lib_path: Signal::new(onnx_lib_path),
         }
     }
 }

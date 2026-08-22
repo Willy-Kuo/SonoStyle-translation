@@ -2,8 +2,6 @@ use std::path;
 
 use tokio::sync::mpsc;
 use tracing::{error as log_error, info};
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use capture::Cap;
 mod capture;
@@ -12,10 +10,11 @@ use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 use dioxus::prelude::*;
 
 use components::ToastContainer;
-use log_buffer::{BufferLayer, LogBuffer};
+use log_buffer::LogBuffer;
 use notification::AppNotifications;
 use views::{Dashboard, Home, Models, Navbar, Settings};
 
+mod bootstrap;
 mod components;
 mod config;
 mod error;
@@ -50,18 +49,11 @@ const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
 static LOG_BUFFER: std::sync::OnceLock<LogBuffer> = std::sync::OnceLock::new();
 
 fn main() {
+    bootstrap::AppEnvironment::new().setup_library_paths();
+
     // Create the shared log buffer and install a layered subscriber.
-    let log_buf = LogBuffer::new();
-    LOG_BUFFER.set(log_buf.clone()).ok();
-
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-
-    tracing_subscriber::registry()
-        .with(env_filter)
-        .with(tracing_subscriber::fmt::layer())
-        .with(BufferLayer::new(log_buf))
-        .init();
+    let log_buf = bootstrap::setup_logging();
+    LOG_BUFFER.set(log_buf).ok();
 
     info!("SonoStyle Translation starting...");
 
@@ -76,7 +68,14 @@ fn main() {
 #[component]
 fn App() -> Element {
     let _ = globals::init_global_state();
-    let _ = config::init_config_state("data/config.toml".to_string());
+    let app_paths = use_context::<Signal<crate::bootstrap::AppEnvironment>>();
+    let _ = config::init_config_state(
+        app_paths()
+            .data_dir
+            .join("config.toml")
+            .to_string_lossy()
+            .to_string(),
+    );
 
     // Provide the global log buffer as a Dioxus context for the dashboard.
     let log_buf = LOG_BUFFER.get().cloned().unwrap_or_else(LogBuffer::new);
@@ -84,12 +83,12 @@ fn App() -> Element {
 
     use_future(move || async move {
         let _config = use_context::<config::Config>();
-        let models = use_context::<globals::Models>();
+        let models_status = use_context::<globals::Models>();
         let mut cap_status = use_context::<globals::Cap>();
         let mut notifs = use_context::<AppNotifications>();
 
         let mut model_path: path::PathBuf = path::PathBuf::new();
-        if let Some(model_folder_path) = (models.model_folder_paths)().first() {
+        if let Some(model_folder_path) = (models_status.model_folder_paths)().first() {
             if let Some(model_file_name) = model_folder_path.file_name() {
                 model_path = model_folder_path
                     .join(model_file_name)
@@ -97,7 +96,7 @@ fn App() -> Element {
             }
         }
 
-        let model = match model::Model::new(model_path) {
+        let model = match model::Model::new(model_path, Some((models_status.onnx_lib_path)())) {
             Ok(m) => m,
             Err(e) => {
                 log_error!("Model initialization failed: {}", e);

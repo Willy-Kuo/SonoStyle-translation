@@ -14,7 +14,7 @@ dioxus-primitives = { git = "https://github.com/DioxusLabs/components", version 
 image = "0.25.9"
 ndarray = "0.17.2"
 nvml-wrapper = "0.11.0"
-ort = { version = "2.0.0-rc.13", features = ["ndarray", "cuda", "tensorrt"] }
+ort = { version = "2.0.0-rc.13", features = ["ndarray", "cuda", "tensorrt", "load-dynamic"] }
 rfd = "0.17.2"
 serde = "1.0.228"
 sysinfo = "0.38.0"

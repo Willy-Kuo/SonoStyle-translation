@@ -14,11 +14,22 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(model_path: path::PathBuf) -> Result<Self, ModelError> {
+    pub fn new(
+        model_path: path::PathBuf,
+        dylib_path: Option<path::PathBuf>,
+    ) -> Result<Self, ModelError> {
         if !model_path.exists() {
             return Err(ModelError::FileNotFound {
                 path: model_path.clone(),
             });
+        }
+
+        if let Some(path) = dylib_path {
+            ort::init_from(path)
+                .map_err(|e| {
+                    ModelError::SessionInit(format!("Failed to set the dynamic library: {}", e))
+                })?
+                .commit();
         }
 
         let session = Session::builder()

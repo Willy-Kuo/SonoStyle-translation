@@ -24,6 +24,7 @@ pub struct Models {
     pub models_folder_path: Signal<PathBuf>,
     pub model_folder_paths: Signal<Vec<PathBuf>>,
     pub onnx_lib_path: Signal<PathBuf>,
+    pub tensorrt_cache_path: Signal<PathBuf>,
 }
 
 impl Models {
@@ -50,10 +51,13 @@ impl Models {
             .join("onnxruntime")
             .join(onnx_lib_filename);
 
+        let tensorrt_cache_path = app_paths.cache_dir.join("tensorrt");
+
         Self {
             models_folder_path: Signal::new(models_folder_path),
             model_folder_paths: Signal::new(model_folder_paths),
             onnx_lib_path: Signal::new(onnx_lib_path),
+            tensorrt_cache_path: Signal::new(tensorrt_cache_path),
         }
     }
 }

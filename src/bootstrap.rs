@@ -9,6 +9,7 @@ pub struct AppEnvironment {
     pub exe_dir: PathBuf,
     pub data_dir: PathBuf,
     pub libs_dir: PathBuf,
+    pub cache_dir: PathBuf,
 }
 
 impl AppEnvironment {
@@ -67,10 +68,25 @@ impl AppEnvironment {
             }
         };
 
+        let cache_dir = {
+            let portable = exe_dir.join(".cache");
+            let installed = installed_base.join(".cache");
+            let dev = dev_base.join(".cache");
+
+            if portable.exists() {
+                portable
+            } else if installed.exists() {
+                installed
+            } else {
+                dev
+            }
+        };
+
         Self {
             exe_dir,
             data_dir,
             libs_dir,
+            cache_dir,
         }
     }
 

@@ -1,3 +1,4 @@
+use std::fs;
 use std::path;
 
 use ndarray::{Array3, Array4, ArrayView3, ArrayViewD};
@@ -16,6 +17,7 @@ pub struct Model {
 impl Model {
     pub fn new(
         model_path: path::PathBuf,
+        cache_path: path::PathBuf,
         dylib_path: Option<path::PathBuf>,
     ) -> Result<Self, ModelError> {
         if !model_path.exists() {
@@ -23,6 +25,10 @@ impl Model {
                 path: model_path.clone(),
             });
         }
+
+        fs::create_dir_all(&cache_path).map_err(|e| {
+            ModelError::SessionInit(format!("Failed to create cache folder: {}", e))
+        })?;
 
         if let Some(path) = dylib_path {
             ort::init_from(path)
@@ -39,7 +45,11 @@ impl Model {
             .with_intra_threads(4)
             .map_err(|e| ModelError::SessionInit(format!("Failed to set intra_threads: {}", e)))?
             .with_execution_providers([
-                ep::TensorRT::default().build().error_on_failure(),
+                ep::TensorRT::default()
+                    .with_engine_cache(true)
+                    .with_engine_cache_path(cache_path.to_string_lossy().to_string())
+                    .build()
+                    .error_on_failure(),
                 ep::CUDA::default().build().error_on_failure(),
             ])
             .map_err(|e| {

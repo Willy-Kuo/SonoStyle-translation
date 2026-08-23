@@ -181,7 +181,7 @@ pub fn Settings() -> Element {
                         value: "{config.view.settings.current_model}",
                         onchange: move |evt| {
                             let mut notifs = use_context::<AppNotifications>();
-                            match model::Model::new(evt.value().into(), Some((models_status.onnx_lib_path)())) {
+                            match model::Model::new(evt.value().into(), (models_status.tensorrt_cache_path)(), Some((models_status.onnx_lib_path)())) {
                                 Ok(new_model) => {
                                     let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(new_model));
                                     config.view.settings.current_model.set(evt.value());

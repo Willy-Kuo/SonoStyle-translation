@@ -96,7 +96,11 @@ fn App() -> Element {
             }
         }
 
-        let model = match model::Model::new(model_path, Some((models_status.onnx_lib_path)())) {
+        let model = match model::Model::new(
+            model_path,
+            (models_status.tensorrt_cache_path)(),
+            Some((models_status.onnx_lib_path)()),
+        ) {
             Ok(m) => m,
             Err(e) => {
                 log_error!("Model initialization failed: {}", e);

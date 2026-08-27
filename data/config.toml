@@ -21,7 +21,7 @@ crop_coords = [
 dual_display = true
 
 [view.settings]
-current_model = "data/models/net_G/net_G.onnx"
+current_model = ""
 
 [view.dashboard]
 

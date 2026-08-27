@@ -82,18 +82,24 @@ fn App() -> Element {
     use_context_provider(|| log_buf);
 
     use_future(move || async move {
-        let _config = use_context::<config::Config>();
+        let config = use_context::<config::Config>();
         let models_status = use_context::<globals::Models>();
         let mut cap_status = use_context::<globals::Cap>();
         let mut notifs = use_context::<AppNotifications>();
 
         let mut model_path: path::PathBuf = path::PathBuf::new();
-        if let Some(model_folder_path) = (models_status.model_folder_paths)().first() {
-            if let Some(model_file_name) = model_folder_path.file_name() {
-                model_path = model_folder_path
-                    .join(model_file_name)
-                    .with_extension("onnx");
+        let mut current_model = config.view.settings.current_model;
+        if !path::Path::new(&(current_model)()).exists() {
+            if let Some(model_folder_path) = (models_status.model_folder_paths)().first() {
+                if let Some(model_file_name) = model_folder_path.file_name() {
+                    model_path = model_folder_path
+                        .join(model_file_name)
+                        .with_extension("onnx");
+                    current_model.set(model_path.to_string_lossy().to_string());
+                }
             }
+        } else {
+            model_path.push(&(current_model)());
         }
 
         let model = match model::Model::new(

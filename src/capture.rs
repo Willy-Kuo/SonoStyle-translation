@@ -3,14 +3,11 @@ use dioxus::prelude::*;
 use ndarray::{s, Array3, ArrayView3};
 use ort::value::TensorRef;
 use std::string::String;
-use std::{thread, time};
+use std::{panic, thread, time};
+use tokio::sync::oneshot;
 use tracing::{debug, error as log_error, warn};
-use v4l::io::traits::CaptureStream;
-use v4l::prelude::*;
-use v4l::video::Capture;
-use yuvutils_rs::{yuyv422_to_rgb, YuvPackedImage, YuvRange, YuvStandardMatrix};
 
-use crate::{config, error::CaptureError, model::Model};
+use crate::{camera, config, error::CaptureError, model::Model};
 
 pub enum CapMsg {
     Frame(String, String),
@@ -29,69 +26,22 @@ pub enum CapCommand {
         resolution: (u32, u32),
     },
     UpdateCrop(((i64, i64), (i64, i64))),
-    UpdateCapFmt {
-        image_format: [u8; 4],
-        resolution: (u32, u32),
-    },
+    UpdateFormat(String),
     UpdateSource(config::CaptureSource),
     UpdateWindow(usize),
 }
 
-struct Decompressor {
-    format: [u8; 4],
-    resolution: (u32, u32),
-}
-
-impl Decompressor {
-    pub fn new(format: [u8; 4], resolution: (u32, u32)) -> Self {
-        Self {
-            format: format,
-            resolution: resolution,
-        }
-    }
-
-    pub fn decompress(&self, frame_data: &[u8]) -> Result<Vec<u8>, CaptureError> {
-        match &self.format {
-            b"MJPG" => {
-                let img = turbojpeg::decompress(frame_data, turbojpeg::PixelFormat::RGB)
-                    .map_err(|e| CaptureError::FrameDecode(format!("MJPG decode failed: {}", e)))?;
-                Ok(img.pixels)
-            }
-            b"YUYV" => {
-                let mut rgb_pixels = Vec::new();
-                let (width, height) = self.resolution;
-                rgb_pixels.resize((width * height * 3) as usize, 0);
-                let yuy_stride = width * 2;
-                let rgb_stride = width * 3;
-                let packed_image = YuvPackedImage {
-                    yuy: frame_data,
-                    yuy_stride,
-                    width,
-                    height,
-                };
-                let _result = yuyv422_to_rgb(
-                    &packed_image,
-                    &mut rgb_pixels,
-                    rgb_stride,
-                    YuvRange::Full,
-                    YuvStandardMatrix::Bt601,
-                );
-                Ok(rgb_pixels)
-            }
-            _ => Err(CaptureError::UnsupportedFormat {
-                format: self.format,
-            }),
-        }
-    }
+pub struct CapRequest {
+    pub command: CapCommand,
+    pub reply: oneshot::Sender<bool>,
 }
 
 pub struct Cap {
     source_type: config::CaptureSource,
-    device: Option<v4l::Device>,
+    device_idx: usize,
     window_id: usize,
     resolution: (u32, u32),
     crop_coords: ((i64, i64), (i64, i64)),
-    decompressor: Decompressor,
     pub model: Model,
 }
 
@@ -103,89 +53,15 @@ impl Cap {
         let window_id = (config.capture.window_id)();
         let resolution = (config.capture.resolution)();
         let crop_coords = (config.capture.crop_coords)();
-        let dev = v4l::Device::new(device_idx).map_err(|e| CaptureError::DeviceOpen {
-            device_idx,
-            reason: e.to_string(),
-        })?;
-
-        let fourcc = dev
-            .enum_formats()
-            .map_err(|e| CaptureError::DeviceOpen {
-                device_idx,
-                reason: format!("Failed to enumerate formats: {}", e),
-            })?
-            .first()
-            .ok_or_else(|| CaptureError::DeviceOpen {
-                device_idx,
-                reason: "Device does not support any image format".to_string(),
-            })?
-            .fourcc;
-
-        if let Ok(mut fmt) = dev.format() {
-            fmt.width = resolution.0;
-            fmt.height = resolution.1;
-            fmt.fourcc = fourcc;
-            if let Err(e) = dev.set_format(&fmt) {
-                warn!("Failed to set device format (non-fatal): {}", e);
-            }
-        }
-
-        let decompressor = Decompressor::new(fourcc.repr, resolution);
 
         Ok(Cap {
             source_type,
-            device: Some(dev),
+            device_idx,
             window_id,
             resolution,
             crop_coords,
-            decompressor,
             model,
         })
-    }
-
-    fn update_cap_fmt(
-        &mut self,
-        dev: &v4l::Device,
-        image_format: [u8; 4],
-        resolution: (u32, u32),
-    ) -> Result<(), CaptureError> {
-        let mut fmt = dev.format().map_err(|e| CaptureError::DeviceOpen {
-            device_idx: 0,
-            reason: format!("Failed to read device format: {}", e),
-        })?;
-        fmt.width = resolution.0;
-        fmt.height = resolution.1;
-        fmt.fourcc = v4l::FourCC::new(&image_format);
-        dev.set_format(&fmt).map_err(|e| CaptureError::DeviceOpen {
-            device_idx: 0,
-            reason: format!("Failed to set device format: {}", e),
-        })?;
-        self.resolution = resolution;
-        self.decompressor = Decompressor::new(image_format, resolution);
-        Ok(())
-    }
-
-    fn update_device(
-        &mut self,
-        device_idx: usize,
-        resolution: (u32, u32),
-    ) -> Result<v4l::Device, CaptureError> {
-        let mut dev = v4l::Device::new(device_idx).map_err(|e| CaptureError::DeviceOpen {
-            device_idx,
-            reason: e.to_string(),
-        })?;
-        let fmt = dev.format().map_err(|e| CaptureError::DeviceOpen {
-            device_idx,
-            reason: format!("Failed to read device format: {}", e),
-        })?;
-
-        let mut fourcc = [0u8; 4];
-        fourcc.copy_from_slice(&fmt.fourcc.repr);
-
-        if let Err(e) = self.update_cap_fmt(&mut dev, fourcc, resolution) {
-            warn!("Device format update failed (non-fatal): {}", e);
-        }
-        Ok(dev)
     }
 
     fn crop(&self, img: &ArrayView3<u8>, coord_1: (i64, i64), coord_2: (i64, i64)) -> Array3<u8> {
@@ -243,26 +119,23 @@ impl Cap {
 
         let (pixel_format, pitch, subsamp) = if predicted_c == 1 {
             (
-                turbojpeg::PixelFormat::GRAY,
+                libjpeg_turbo_rs::PixelFormat::Grayscale,
                 predicted_w as usize,
-                turbojpeg::Subsamp::Gray,
+                libjpeg_turbo_rs::Subsampling::S444,
             )
         } else {
             (
-                turbojpeg::PixelFormat::RGB,
+                libjpeg_turbo_rs::PixelFormat::Rgb,
                 3 * (predicted_w as usize),
-                turbojpeg::Subsamp::Sub2x2,
+                libjpeg_turbo_rs::Subsampling::S420,
             )
         };
 
-        let jpeg_data = turbojpeg::compress(
-            turbojpeg::Image {
-                pixels: &flat_data,
-                width: predicted_w as usize,
-                pitch: pitch,
-                height: predicted_h as usize,
-                format: pixel_format,
-            },
+        let jpeg_data = libjpeg_turbo_rs::compress(
+            &flat_data,
+            predicted_w,
+            predicted_h,
+            pixel_format,
             85,
             subsamp,
         )
@@ -270,16 +143,13 @@ impl Cap {
             CaptureError::FrameProcessing(format!("Predicted image JPEG compression failed: {}", e))
         })?;
 
-        let original_jpeg_data = turbojpeg::compress(
-            turbojpeg::Image {
-                pixels: &cropped_array.as_standard_layout().as_slice().unwrap(),
-                width: width as usize,
-                pitch: 3 * (width as usize),
-                height: height as usize,
-                format: turbojpeg::PixelFormat::RGB,
-            },
+        let original_jpeg_data = libjpeg_turbo_rs::compress(
+            &cropped_array.as_standard_layout().as_slice().unwrap(),
+            width,
+            height,
+            libjpeg_turbo_rs::PixelFormat::Rgb,
             85,
-            turbojpeg::Subsamp::Sub2x2,
+            libjpeg_turbo_rs::Subsampling::S420,
         )
         .map_err(|e| {
             CaptureError::FrameProcessing(format!("Original image JPEG compression failed: {}", e))
@@ -298,15 +168,29 @@ impl Cap {
     pub fn run(
         mut self,
         tx: tokio::sync::mpsc::UnboundedSender<CapMsg>,
-        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>,
+        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapRequest>,
     ) {
         thread::spawn(move || {
-            if let Err(e) = self.run_loop(&tx, cmd_rx) {
-                log_error!("Capture loop terminated unexpectedly: {}", e);
-                let _ = tx.send(CapMsg::Error(format!(
-                    "Capture loop terminated unexpectedly: {}",
-                    e
-                )));
+            let tx_panic = tx.clone();
+            let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                if let Err(e) = self.run_loop(&tx, cmd_rx) {
+                    log_error!("Capture loop terminated unexpectedly: {}", e);
+                    let _ = tx.send(CapMsg::Error(format!(
+                        "Capture loop terminated unexpectedly: {}",
+                        e
+                    )));
+                }
+            }));
+            if let Err(panic_info) = result {
+                let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                    s.to_string()
+                } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "Unknown panic".to_string()
+                };
+                log_error!("Capture thread panicked: {}", msg);
+                let _ = tx_panic.send(CapMsg::Error(format!("Capture thread crashed: {}", msg)));
             }
         });
     }
@@ -314,17 +198,42 @@ impl Cap {
     fn run_loop(
         &mut self,
         tx: &tokio::sync::mpsc::UnboundedSender<CapMsg>,
-        mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapCommand>,
+        mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<CapRequest>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut stream_opt: Option<MmapStream> = None;
+        let mut device = match camera::PlatformCamera::open(self.device_idx, self.resolution) {
+            Ok(mut cam) => {
+                match cam.open_stream() {
+                    Ok(_) => debug!("Camera stream opened"),
+                    Err(e) => {
+                        log_error!("Camera stream open failed: {}", e);
+                        let _ = tx.send(CapMsg::Error(format!("Camera stream open failed: {}", e)));
+                    }
+                }
+                Some(cam)
+            }
+            Err(e) => {
+                log_error!(
+                    "Initial camera open failed (device {}): {}",
+                    self.device_idx,
+                    e
+                );
+                let _ = tx.send(CapMsg::Error(format!(
+                    "Initial camera open failed (device {}): {}",
+                    self.device_idx, e
+                )));
+                None
+            }
+        };
 
         let mut last_instant = time::Instant::now();
         let mut fps_count = 0;
         let mut model_latency: f64 = 0.0;
 
         loop {
-            while let Ok(cmd) = cmd_rx.try_recv() {
-                match cmd {
+            while let Ok(req) = cmd_rx.try_recv() {
+                let CapRequest { command, reply } = req;
+
+                match command {
                     CapCommand::UpdateModel(new_model) => {
                         self.model = new_model;
                     }
@@ -332,41 +241,36 @@ impl Cap {
                         device_idx,
                         resolution,
                     } => {
-                        stream_opt = None;
-
-                        match self.update_device(device_idx, resolution) {
-                            Ok(dev) => {
-                                self.device = Some(dev);
-                            }
-                            Err(e) => {
+                        if let Some(cam) = &mut device {
+                            if let Err(e) = cam.set_device_index(device_idx) {
                                 log_error!("Failed to switch capture device: {}", e);
                                 let _ = tx.send(CapMsg::Error(format!(
                                     "Failed to switch capture device: {}",
                                     e
                                 )));
-                                self.device = None;
+                                let _ = reply.send(false);
+                                let _ = cam.open_stream();
                                 continue;
+                            } else {
+                                let _ = reply.send(true);
                             }
                         }
                     }
                     CapCommand::UpdateCrop(coords) => {
                         self.crop_coords = coords;
                     }
-                    CapCommand::UpdateCapFmt {
-                        image_format,
-                        resolution,
-                    } => {
-                        stream_opt = None;
-                        if let Some(dev) = self.device.take() {
-                            if let Err(e) = self.update_cap_fmt(&dev, image_format, resolution) {
-                                log_error!("Failed to update image format: {}", e);
+                    CapCommand::UpdateFormat(fmt_name) => {
+                        if let Some(cam) = &mut device {
+                            if let Err(e) = cam.set_format(&fmt_name) {
+                                log_error!("Failed to change pixel format: {}", e);
                                 let _ = tx.send(CapMsg::Error(format!(
-                                    "Failed to update image format: {}",
+                                    "Failed to change pixel format: {}",
                                     e
                                 )));
+                                let _ = reply.send(false);
+                            } else {
+                                let _ = reply.send(true);
                             }
-
-                            self.device = Some(dev);
                         }
                     }
                     CapCommand::UpdateSource(src) => {
@@ -381,33 +285,16 @@ impl Cap {
             let frame_latency_start = time::Instant::now();
             match self.source_type {
                 config::CaptureSource::Camera => {
-                    if stream_opt.is_none() {
-                        if let Some(device) = &self.device {
-                            match MmapStream::with_buffers(
-                                device,
-                                v4l::buffer::Type::VideoCapture,
-                                4,
-                            ) {
-                                Ok(s) => {
-                                    stream_opt = Some(s);
-                                }
-                                Err(e) => {
-                                    debug!("Stream init pending: {}", e);
-                                    thread::sleep(time::Duration::from_secs(1));
-                                }
-                            }
-                        } else {
-                            thread::sleep(time::Duration::from_secs(1));
-                            continue;
-                        }
+                    if device.is_none() {
+                        thread::sleep(time::Duration::from_secs(1));
+                        continue;
                     }
-                    if let Some(stream) = &mut stream_opt {
-                        let (frame_data, _) = stream.next()?;
-
-                        match self.decompressor.decompress(frame_data) {
-                            Ok(rgb_pixels) => {
+                    if let Some(cam) = &mut device {
+                        match cam.frame_rgb() {
+                            Ok((rgb_pixels, width, height)) => {
+                                self.resolution = (width, height);
                                 match ArrayView3::from_shape(
-                                    (self.resolution.1 as usize, self.resolution.0 as usize, 3),
+                                    (height as usize, width as usize, 3),
                                     &rgb_pixels,
                                 ) {
                                     Ok(img_view) => {

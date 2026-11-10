@@ -1,5 +1,5 @@
 [package]
-name = "sono-style-translation"
+name = "SonoStyle-translation"
 version = "0.1.0"
 authors = ["Willy-Kuo <willykuo0731@gmail.com>"]
 edition = "2021"
@@ -23,10 +23,10 @@ tokio = "1.49.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "0.9.11"
-turbojpeg = "1.4.0"
-v4l = "0.14.0"
 xcap = "0.9.3"
 yuvutils-rs = "0.8.3"
+nokhwa = { version = "0.10.11", features = ["input-native"] }
+libjpeg-turbo-rs = "0.8.0"
 
 [features]
 default = ["desktop"]

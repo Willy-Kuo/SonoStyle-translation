@@ -15,6 +15,7 @@ use notification::AppNotifications;
 use views::{Dashboard, Home, Models, Navbar, Settings};
 
 mod bootstrap;
+mod camera;
 mod components;
 mod config;
 mod error;
@@ -123,7 +124,7 @@ fn App() -> Element {
                 return;
             }
         };
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<capture::CapCommand>();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<capture::CapRequest>();
         let (tx, mut rx) = mpsc::unbounded_channel::<capture::CapMsg>();
         cap_status.cmd_tx.set(cmd_tx);
 

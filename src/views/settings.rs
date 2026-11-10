@@ -1,3 +1,4 @@
+use crate::camera;
 use crate::capture;
 use crate::components::*;
 use crate::config;
@@ -7,9 +8,9 @@ use crate::notification::AppNotifications;
 use crate::Route;
 use dioxus::prelude::*;
 use std::time;
+use tokio::sync::oneshot;
 use tokio::time::sleep;
 use tracing::{error as log_error, warn};
-use v4l::{context, video::Capture};
 
 #[component]
 pub fn Settings() -> Element {
@@ -35,7 +36,7 @@ pub fn Settings() -> Element {
     use_hook(|| {
         spawn(async move {
             loop {
-                devices.set(context::enum_devices());
+                devices.set(camera::enumerate_devices());
                 match xcap::Window::all() {
                     Ok(wins) => windows.set(wins),
                     Err(e) => {
@@ -48,13 +49,14 @@ pub fn Settings() -> Element {
     });
 
     use_effect(move || {
-        if let Ok(dev) = v4l::Device::new((config.capture.device_idx)()) {
-            if let Ok(fmts) = dev.enum_formats() {
-                let fmt_strings = fmts.into_iter().map(|f| f.fourcc.to_string()).collect();
+        if let Ok(mut cam) = camera::PlatformCamera::open(
+            (config.capture.device_idx)(),
+            (config.capture.resolution)(),
+        ) {
+            current_format.set(cam.current_format_string());
+            if let Ok(fmts) = cam.enumerate_formats() {
+                let fmt_strings: Vec<String> = fmts.iter().map(|f| f.to_string()).collect();
                 supported_formats.set(fmt_strings);
-                if let Ok(fmt) = dev.format() {
-                    current_format.set(fmt.fourcc.to_string());
-                }
             }
         }
     });
@@ -90,8 +92,13 @@ pub fn Settings() -> Element {
                                 } else {
                                     config::CaptureSource::Camera
                                 };
+                                let (reply_tx, reply_rx) = oneshot::channel();
+                                let req = capture::CapRequest {
+                                    command: capture::CapCommand::UpdateSource(src),
+                                    reply: reply_tx
+                                };
+                                let _ = (cap_status.cmd_tx)().send(req);
                                 config.capture.source.set(src);
-                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateSource(src));
                             },
                             option { value: "Camera", "Camera" }
                             option { value: "Window", "Window Capture" }
@@ -109,8 +116,23 @@ pub fn Settings() -> Element {
                                         let mut notifs = use_context::<AppNotifications>();
                                         match evt.value().parse::<usize>() {
                                             Ok(idx) => {
-                                                config.capture.device_idx.set(idx);
-                                                let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateDevice{device_idx: idx, resolution: (config.capture.resolution)()});
+                                                spawn(async move {
+                                                    let (reply_tx, reply_rx) = oneshot::channel();
+                                                    let req = capture::CapRequest {
+                                                        command: capture::CapCommand::UpdateDevice{device_idx: idx, resolution: (config.capture.resolution)()},
+                                                        reply: reply_tx
+                                                    };
+                                                    let _ = (cap_status.cmd_tx)().send(req);
+                                                    match reply_rx.await {
+                                                        Ok(true) => {
+                                                            config.capture.device_idx.set(idx);
+                                                        }
+                                                        Ok(false) => {
+                                                        }
+                                                        Err(_) => {
+                                                        }
+                                                    }
+                                                });
                                             },
                                             Err(e) => {
                                                 log_error!("Device index parse failed: {}", e);
@@ -119,7 +141,7 @@ pub fn Settings() -> Element {
                                         }
                                     },
                                     for device in devices.read().iter() {
-                                        option { value: device.index(), "{device.index()} - {device.name().unwrap_or_default()}" }
+                                        option { value: device.index, "{device.index} - {device.name}" }
                                     }
                                 }
                             }
@@ -130,16 +152,24 @@ pub fn Settings() -> Element {
                                     class: "form-control",
                                     value: "{current_format}",
                                     onchange: move |evt| {
-                                        let mut format_arr = [0u8; 4];
-                                        let bytes = evt.value();
-                                        let len = bytes.len().min(4);
-                                        format_arr[..len].copy_from_slice(&bytes.as_bytes()[..len]);
-
-                                        let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCapFmt {
-                                            image_format: format_arr,
-                                            resolution: (config.capture.resolution)()
+                                        let fmt = evt.value();
+                                        spawn(async move {
+                                            let (reply_tx, reply_rx) = oneshot::channel();
+                                            let req = capture::CapRequest {
+                                                command: capture::CapCommand::UpdateFormat(fmt.clone()),
+                                                reply: reply_tx
+                                            };
+                                            let _ = (cap_status.cmd_tx)().send(req);
+                                            match reply_rx.await {
+                                                Ok(true) => {
+                                                    current_format.set(fmt);
+                                                }
+                                                Ok(false) => {
+                                                }
+                                                Err(_) => {
+                                                }
+                                            }
                                         });
-                                        current_format.set(bytes);
                                     },
                                     for fmt_str in supported_formats.read().iter() {
                                         option { value: "{fmt_str}", "{fmt_str}" }
@@ -155,8 +185,13 @@ pub fn Settings() -> Element {
                                     value: "{(config.capture.window_id)()}",
                                     onchange: move |evt| {
                                         if let Ok(wid) = evt.value().parse::<usize>() {
+                                            let (reply_tx, reply_rx) = oneshot::channel();
+                                            let req = capture::CapRequest {
+                                                command: capture::CapCommand::UpdateWindow(wid),
+                                                reply: reply_tx
+                                            };
+                                            let _ = (cap_status.cmd_tx)().send(req);
                                             config.capture.window_id.set(wid as usize);
-                                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateWindow(wid));
                                         }
                                     },
                                     for win in windows.read().iter() {
@@ -183,7 +218,12 @@ pub fn Settings() -> Element {
                             let mut notifs = use_context::<AppNotifications>();
                             match model::Model::new(evt.value().into(), (models_status.tensorrt_cache_path)(), Some((models_status.onnx_lib_path)())) {
                                 Ok(new_model) => {
-                                    let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateModel(new_model));
+                                    let (reply_tx, reply_rx) = oneshot::channel();
+                                    let req = capture::CapRequest {
+                                        command: capture::CapCommand::UpdateModel(new_model),
+                                        reply: reply_tx
+                                    };
+                                    let _ = (cap_status.cmd_tx)().send(req);
                                     config.view.settings.current_model.set(evt.value());
                                 },
                                 Err(e) => {
@@ -249,9 +289,14 @@ pub fn Settings() -> Element {
                         onclick: move |_| {
                             let new_coords = (temp_crop_coords)();
 
-                            config.capture.crop_coords.set(new_coords);
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            let req = capture::CapRequest {
+                                command: capture::CapCommand::UpdateCrop(new_coords),
+                                reply: reply_tx
+                            };
+                            let _ = (cap_status.cmd_tx)().send(req);
 
-                            let _ = (cap_status.cmd_tx)().send(capture::CapCommand::UpdateCrop(new_coords));
+                            config.capture.crop_coords.set(new_coords);
                         },
                         "Apply Crop"
                     }

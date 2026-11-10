@@ -104,3 +104,35 @@ pub enum SystemError {
     #[error("GPU info query failed: {0}")]
     GpuQuery(String),
 }
+
+// ---------------------------------------------------------------------------
+// Camera abstraction errors
+// ---------------------------------------------------------------------------
+
+/// Errors originating from the cross-platform camera abstraction layer.
+#[derive(Debug, Error)]
+pub enum CameraError {
+    #[error("Failed to open camera device (index {device_idx}): {reason}")]
+    DeviceOpen { device_idx: usize, reason: String },
+
+    #[error("Failed to enumerate camera devices: {0}")]
+    EnumerationFailed(String),
+
+    #[error("Camera format error: {0}")]
+    FormatError(String),
+
+    #[error("Camera device error: {0}")]
+    DeviceError(String),
+
+    #[error("Camera stream initialization failed: {0}")]
+    StreamInit(String),
+
+    #[error("Frame capture failed: {0}")]
+    FrameCapture(String),
+
+    #[error("Platform initialization failed: {0}")]
+    PlatformInit(String),
+
+    #[error("Camera capture not supported on this platform")]
+    PlatformNotSupported,
+}

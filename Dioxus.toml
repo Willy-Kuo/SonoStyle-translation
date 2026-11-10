@@ -1,9 +1,13 @@
 [application]
 
+[bundle]
+identifier = "dev.SonoStyle-translation"
+publisher = "Willy-Kuo"
+
 [web.app]
 
 # HTML title tag content
-title = "sono-style-translation"
+title = "SonoStyle-translation"
 
 # include `assets` in web platform
 [web.resource]

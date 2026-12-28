@@ -167,3 +167,24 @@ fn invalid_format_name_leaves_the_stream_untouched() {
     assert_eq!(camera.current_format_string(), "RAWRGB");
     assert_eq!(camera.frame_rgb().unwrap().0.len(), 12);
 }
+
+#[test]
+#[ignore = "requires two physical cameras"]
+fn switching_between_real_devices_delivers_frames() {
+    let devices = enumerate_devices();
+    assert!(devices.len() >= 2, "need two cameras, found {devices:?}");
+    let resolution = (640, 480);
+    let mut camera = PlatformCamera::open(devices[0].index, resolution).unwrap();
+    camera.open_stream().unwrap();
+    // Round trip: every other device, then back to the first one.
+    for device in devices[1..].iter().chain(&devices[..1]) {
+        camera
+            .set_device_index(device.index, resolution)
+            .unwrap_or_else(|e| panic!("switch to {device:?}: {e}"));
+        let (pixels, width, height) = (0..30)
+            .find_map(|_| camera.frame_rgb().ok())
+            .unwrap_or_else(|| panic!("no decodable frame from {device:?}"));
+        assert_eq!((width, height), resolution, "{device:?}");
+        assert_eq!(pixels.len(), 640 * 480 * 3, "{device:?}");
+    }
+}

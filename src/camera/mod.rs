@@ -142,19 +142,49 @@ impl PlatformCamera {
         Ok(())
     }
 
-    pub fn set_device_index(&mut self, idx: usize) -> Result<(), CameraError> {
-        let cam_index = CameraIndex::Index(idx as u32);
+    /// Switch to another device, negotiating a format from that device's own
+    /// format list. On failure the previous device keeps streaming.
+    ///
+    /// Do not use nokhwa's `Camera::set_index`: it reopens the new device with
+    /// `Exact(<current format>)`, and the Media Foundation backend reports the
+    /// current frame rate as the MF_MT_FRAME_RATE denominator (always 1 FPS),
+    /// so no device can satisfy the request and every switch fails.
+    pub fn set_device_index(
+        &mut self,
+        idx: usize,
+        resolution: (u32, u32),
+    ) -> Result<(), CameraError> {
         let was_streaming = self.camera.is_stream_open();
-        self.camera.set_index(&cam_index).map_err(|e| {
-            CameraError::DeviceError(format!(
-                "Failed to reopen camera with device {}: {}",
-                idx, e
-            ))
-        })?;
         if was_streaming {
-            self.open_stream()?;
+            self.camera
+                .stop_stream()
+                .map_err(|e| CameraError::StreamInit(e.to_string()))?;
         }
-        Ok(())
+
+        let next = Self::open(idx, resolution).and_then(|mut next| {
+            if was_streaming {
+                next.open_stream()?;
+            }
+            Ok(next)
+        });
+
+        match next {
+            Ok(next) => {
+                // Dropping the previous camera releases its device handle.
+                *self = next;
+                Ok(())
+            }
+            Err(error) => {
+                if was_streaming {
+                    if let Err(restore_error) = self.open_stream() {
+                        return Err(CameraError::DeviceError(format!(
+                            "{error}; could not restore previous camera: {restore_error}"
+                        )));
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 }
 

@@ -270,21 +270,34 @@ impl Cap {
                         device_idx,
                         resolution,
                     } => {
-                        if let Some(cam) = &mut device {
-                            if let Err(e) = cam.set_device_index(device_idx) {
+                        let result = match device.as_mut() {
+                            Some(cam) => cam.set_device_index(device_idx, resolution),
+                            // The initial open failed; open the selected device fresh
+                            // so the user can recover by picking another camera.
+                            None => camera::PlatformCamera::open(device_idx, resolution).and_then(
+                                |mut cam| {
+                                    cam.open_stream()?;
+                                    device = Some(cam);
+                                    Ok(())
+                                },
+                            ),
+                        };
+                        match result {
+                            Ok(()) => {
+                                self.device_idx = device_idx;
+                                if let Some(cam) = device.as_mut() {
+                                    self.resolution = cam.resolution();
+                                    Self::report_camera_formats(cam, tx);
+                                }
+                                let _ = reply.send(true);
+                            }
+                            Err(e) => {
                                 log_error!("Failed to switch capture device: {}", e);
                                 let _ = tx.send(CapMsg::Error(format!(
                                     "Failed to switch capture device: {}",
                                     e
                                 )));
                                 let _ = reply.send(false);
-                                let _ = cam.open_stream();
-                                continue;
-                            } else {
-                                self.device_idx = device_idx;
-                                self.resolution = cam.resolution();
-                                Self::report_camera_formats(cam, tx);
-                                let _ = reply.send(true);
                             }
                         }
                     }

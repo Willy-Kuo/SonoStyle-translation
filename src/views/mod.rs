@@ -1,12 +1,4 @@
-//! The views module contains the components for all Layouts and Routes for our app. Each layout and route in our [`Route`]
-//! enum will render one of these components.
-//!
-//!
-//! The [`Home`] and [`Blog`] components will be rendered when the current route is [`Route::Home`] or [`Route::Blog`] respectively.
-//!
-//!
-//! The [`Navbar`] component will be rendered on all pages of our app since every page is under the layout. The layout defines
-//! a common wrapper around all child routes.
+//! The capture workspace, its edge controls, and the separate tools window.
 
 mod home;
 pub use home::Home;
@@ -14,11 +6,14 @@ pub use home::Home;
 mod settings;
 pub use settings::Settings;
 
-mod navbar;
-pub use navbar::Navbar;
-
 mod dashboard;
 pub use dashboard::Dashboard;
 
 mod models;
 pub use models::Models;
+
+mod tools_window;
+use tools_window::use_tools_window;
+
+mod logs;
+use logs::SystemLogs;

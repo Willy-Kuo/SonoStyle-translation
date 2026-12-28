@@ -12,6 +12,10 @@ use crate::{camera, config, error::CaptureError, model::Model};
 pub enum CapMsg {
     Frame(String, String),
     Error(String),
+    CameraFormats {
+        current_format: String,
+        supported_formats: Vec<String>,
+    },
     Status {
         fps: i32,
         latency: f64,
@@ -46,6 +50,27 @@ pub struct Cap {
 }
 
 impl Cap {
+    fn report_camera_formats(
+        camera: &mut camera::PlatformCamera,
+        tx: &tokio::sync::mpsc::UnboundedSender<CapMsg>,
+    ) {
+        let current_format = camera.current_format_string();
+        let supported_formats = match camera.enumerate_formats() {
+            Ok(formats) => formats
+                .into_iter()
+                .map(|format| format.to_string())
+                .collect(),
+            Err(error) => {
+                warn!("Failed to query camera formats: {}", error);
+                vec![current_format.clone()]
+            }
+        };
+        let _ = tx.send(CapMsg::CameraFormats {
+            current_format,
+            supported_formats,
+        });
+    }
+
     pub fn new(model: Model) -> Result<Self, CaptureError> {
         let config = use_context::<config::Config>();
         let source_type = (config.capture.source)();
@@ -225,6 +250,10 @@ impl Cap {
             }
         };
 
+        if let Some(camera) = &mut device {
+            Self::report_camera_formats(camera, tx);
+        }
+
         let mut last_instant = time::Instant::now();
         let mut fps_count = 0;
         let mut model_latency: f64 = 0.0;
@@ -252,6 +281,9 @@ impl Cap {
                                 let _ = cam.open_stream();
                                 continue;
                             } else {
+                                self.device_idx = device_idx;
+                                self.resolution = cam.resolution();
+                                Self::report_camera_formats(cam, tx);
                                 let _ = reply.send(true);
                             }
                         }
@@ -269,8 +301,10 @@ impl Cap {
                                 )));
                                 let _ = reply.send(false);
                             } else {
+                                self.resolution = cam.resolution();
                                 let _ = reply.send(true);
                             }
+                            Self::report_camera_formats(cam, tx);
                         }
                     }
                     CapCommand::UpdateSource(src) => {

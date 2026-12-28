@@ -69,6 +69,8 @@ pub struct Cap {
     pub fps: Signal<i32>,
     pub latency: Signal<f64>,
     pub model_latency: Signal<f64>,
+    pub current_format: Signal<String>,
+    pub supported_formats: Signal<Vec<String>>,
     pub cmd_tx: Signal<mpsc::UnboundedSender<capture::CapRequest>>,
 }
 
@@ -80,6 +82,8 @@ impl Cap {
             fps: Signal::new(0),
             latency: Signal::new(0.0),
             model_latency: Signal::new(0.0),
+            current_format: Signal::new(String::new()),
+            supported_formats: Signal::new(Vec::new()),
             cmd_tx: Signal::new(mpsc::unbounded_channel::<capture::CapRequest>().0),
         }
     }

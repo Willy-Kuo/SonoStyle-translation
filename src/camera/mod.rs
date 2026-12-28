@@ -1,3 +1,6 @@
+mod decode;
+#[cfg(test)]
+mod tests;
 mod types;
 use crate::error::CameraError;
 use nokhwa::pixel_format::RgbFormat;
@@ -43,12 +46,7 @@ impl PlatformCamera {
             .frame()
             .map_err(|e| CameraError::FrameCapture(e.to_string()))?;
 
-        let resolution = frame.resolution();
-        let decoded = frame
-            .decode_image::<RgbFormat>()
-            .map_err(|e| CameraError::FrameCapture(format!("Frame decode failed: {}", e)))?;
-
-        Ok((decoded.into_raw(), resolution.width(), resolution.height()))
+        decode::decode_rgb_frame(&frame)
     }
 
     pub fn resolution(&self) -> (u32, u32) {
@@ -94,23 +92,69 @@ impl PlatformCamera {
 
     pub fn set_format(&mut self, name: &str) -> Result<(), CameraError> {
         let fmt = Self::parse_frame_format(name)?;
+        let previous_format = self.camera.camera_format();
+        let was_streaming = self.camera.is_stream_open();
 
-        self.camera.set_frame_format(fmt).map_err(|e| {
-            CameraError::FormatError(format!(
-                "Failed to reopen camera with format {}: {}",
-                name, e
-            ))
-        })
+        // nokhwa's V4L backend can leave its cached format unchanged when the
+        // format is changed during streaming. Stop first so pixels and metadata
+        // are updated together before the next frame is read.
+        if was_streaming {
+            self.camera
+                .stop_stream()
+                .map_err(|e| CameraError::StreamInit(e.to_string()))?;
+        }
+
+        let result = self.camera.set_frame_format(fmt).and_then(|()| {
+            if was_streaming {
+                self.camera.open_stream()
+            } else {
+                Ok(())
+            }
+        });
+
+        if let Err(error) = result {
+            let restore = self
+                .camera
+                .stop_stream()
+                .and_then(|()| {
+                    self.camera
+                        .set_camera_requset(RequestedFormat::new::<RgbFormat>(
+                            RequestedFormatType::Exact(previous_format),
+                        ))
+                        .map(|_| ())
+                })
+                .and_then(|()| {
+                    if was_streaming {
+                        self.camera.open_stream()
+                    } else {
+                        Ok(())
+                    }
+                });
+            let reason = match restore {
+                Ok(()) => format!("Failed to switch to {name}: {error}; previous format restored"),
+                Err(restore_error) => format!(
+                    "Failed to switch to {name}: {error}; could not restore previous format: {restore_error}"
+                ),
+            };
+            return Err(CameraError::FormatError(reason));
+        }
+
+        Ok(())
     }
 
     pub fn set_device_index(&mut self, idx: usize) -> Result<(), CameraError> {
         let cam_index = CameraIndex::Index(idx as u32);
+        let was_streaming = self.camera.is_stream_open();
         self.camera.set_index(&cam_index).map_err(|e| {
             CameraError::DeviceError(format!(
                 "Failed to reopen camera with device {}: {}",
                 idx, e
             ))
-        })
+        })?;
+        if was_streaming {
+            self.open_stream()?;
+        }
+        Ok(())
     }
 }
 

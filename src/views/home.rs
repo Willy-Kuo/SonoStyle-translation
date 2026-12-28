@@ -1,72 +1,64 @@
-use crate::Route;
+use super::{use_tools_window, Dashboard, Settings};
 use crate::{config, globals};
 use dioxus::prelude::*;
 
 #[component]
 pub fn Home() -> Element {
-    let nav = use_navigator();
-    let handle_keydown = move |evt: KeyboardEvent| match evt.key() {
-        Key::Escape => {
-            nav.push(Route::Dashboard {});
-        }
-        _ => {}
-    };
+    let open_tools = use_tools_window();
+    let mut keyboard_navigation = use_signal(|| false);
     let cap_status = use_context::<globals::Cap>();
     let config = use_context::<config::Config>();
     rsx! {
-        div {
-            onmounted: move |evt| {
-                _ = evt.set_focus(true);
+        main {
+            id: "capture-workspace",
+            onmounted: move |evt| async move {
+                let _ = evt.set_focus(true).await;
             },
             tabindex: "0",
-            autofocus: true,
-            onkeydown: handle_keydown,
-
-            class: "home-container",
-            style: "outline: none;",
-
-            div {
-                class: "video-view-container",
-
+            onkeydown: move |evt| match evt.key() {
+                Key::Tab => keyboard_navigation.set(true),
+                Key::Escape => {
+                    keyboard_navigation.set(false);
+                    document::eval("document.getElementById('capture-workspace').focus()");
+                }
+                _ => {}
+            },
+            onpointermove: move |_| {
+                if *keyboard_navigation.peek() {
+                    keyboard_navigation.set(false);
+                }
+            },
+            class: if keyboard_navigation() { "home-container keyboard-navigation" } else { "home-container" },
+            div { class: "video-view-container",
                 if (config.view.home.dual_display)() {
-                    div {
-                        class: "video-card dual",
-                        div {
-                            class: "video-badge",
-                            span { class: "live-dot" }
-                            "Original Feed"
-                        }
-                        img {
-                            class: "video-image",
-                            src: "{cap_status.original_image_src}",
-                        }
-                    }
+                    VideoFeed { label: "Original Feed", source: cap_status.original_image_src }
+                }
+                VideoFeed { label: "AI Inference", source: cap_status.predicted_image_src }
+            }
+            Settings { on_open_tools: open_tools }
+            Dashboard {}
+        }
+    }
+}
 
-                    div {
-                        class: "video-card dual",
-                        div {
-                            class: "video-badge",
-                            span { class: "live-dot" }
-                            "AI Inference"
-                        }
-                        img {
-                            class: "video-image",
-                            src: "{cap_status.predicted_image_src}",
-                        }
-                    }
-                } else {
-                    div {
-                        class: "video-card single",
-                        div {
-                            class: "video-badge",
-                            span { class: "live-dot" }
-                            "AI Inference"
-                        }
-                        img {
-                            class: "video-image",
-                            src: "{cap_status.predicted_image_src}",
-                        }
-                    }
+#[component]
+fn VideoFeed(label: &'static str, source: Signal<String>) -> Element {
+    let has_frame = !source.read().is_empty() && !source.read().ends_with("base64,");
+
+    rsx! {
+        div { class: "video-card",
+            div { class: "video-badge",
+                if has_frame {
+                    span { class: "live-dot" }
+                }
+                "{label}"
+            }
+            if has_frame {
+                img { class: "video-image", alt: label, src: "{source}" }
+            } else {
+                div { class: "video-placeholder",
+                    span { "Waiting for video" }
+                    p { "Your capture will appear here when it is ready." }
                 }
             }
         }

@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use components::ToastContainer;
 use log_buffer::LogBuffer;
 use notification::AppNotifications;
-use views::{Dashboard, Home, Models, Navbar, Settings};
+use views::Home;
 
 mod bootstrap;
 mod camera;
@@ -24,24 +24,6 @@ mod log_buffer;
 mod model;
 mod notification;
 mod views;
-
-#[derive(Debug, Clone, Routable, PartialEq)]
-#[rustfmt::skip]
-enum Route {
-    #[layout(Navbar)]
-        #[route("/settings")]
-        Settings {},
-
-        #[route("/Dashboard")]
-        Dashboard {},
-
-        #[route("/models")]
-        Models {},
-    #[end_layout]
-
-    #[route("/")]
-    Home {}
-}
 
 const APP_CSS: Asset = asset!("/assets/styling/app.css");
 const THEME_CSS: Asset = asset!("/assets/dx-components-theme.css");
@@ -78,7 +60,7 @@ fn App() -> Element {
             .to_string(),
     );
 
-    // Provide the global log buffer as a Dioxus context for the dashboard.
+    // Share the log buffer with the separate model and diagnostics window.
     let log_buf = LOG_BUFFER.get().cloned().unwrap_or_else(LogBuffer::new);
     use_context_provider(|| log_buf);
 
@@ -141,6 +123,13 @@ fn App() -> Element {
                     log_error!("Capture error: {}", err);
                     notifs.error(format!("Capture error: {}", err));
                 }
+                capture::CapMsg::CameraFormats {
+                    current_format,
+                    supported_formats,
+                } => {
+                    status.current_format.set(current_format);
+                    status.supported_formats.set(supported_formats);
+                }
                 capture::CapMsg::Status {
                     fps,
                     latency,
@@ -155,10 +144,10 @@ fn App() -> Element {
     });
 
     rsx! {
-        document::Link { rel: "stylesheet", href: APP_CSS }
         document::Link { rel: "stylesheet", href: THEME_CSS }
+        document::Link { rel: "stylesheet", href: APP_CSS }
 
-        Router::<Route> {}
+        Home {}
         ToastContainer {}
     }
 }

@@ -1,18 +1,26 @@
 use super::{Models, SystemLogs};
 use crate::{
-    components::ToastContainer, globals, log_buffer::LogBuffer, notification::AppNotifications,
+    components::ToastContainer, globals, log_buffer::LogBuffer, model_config::TimeGap,
+    notification::AppNotifications,
 };
 use dioxus::desktop::{Config, LogicalSize, WeakDesktopContext, WindowBuilder};
 use dioxus::prelude::*;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
-/// Windows own their signals independently; only imported paths and the log buffer cross windows.
+pub(super) enum LibraryEvent {
+    Imported(PathBuf),
+    TimeGapChanged(PathBuf, TimeGap),
+}
+
+/// Each window owns its signals. Only values and channels cross the boundary.
 #[derive(Clone)]
 pub(super) struct ModelLibrary {
     pub directory: PathBuf,
+    pub runtime: PathBuf,
     pub initial_models: Vec<PathBuf>,
-    pub imported: mpsc::UnboundedSender<PathBuf>,
+    pub events: mpsc::UnboundedSender<LibraryEvent>,
+    pub active: watch::Receiver<Option<globals::ActiveModel>>,
 }
 
 #[derive(Default)]
@@ -23,16 +31,27 @@ struct ToolsWindowState {
 
 pub(super) fn use_tools_window() -> EventHandler<()> {
     let mut models = use_context::<globals::Models>();
+    let mut cap = use_context::<globals::Cap>();
     let log_buffer = use_context::<LogBuffer>();
     let mut notifications = use_context::<AppNotifications>();
     let state = use_hook(|| Rc::new(RefCell::new(ToolsWindowState::default())));
 
-    let imported = use_hook(move || {
-        let (tx, mut rx) = mpsc::unbounded_channel::<PathBuf>();
+    let active = use_hook(move || watch::channel((cap.active_model)()).0);
+    let updates = active.clone();
+    use_effect(move || {
+        updates.send_replace((cap.active_model)());
+    });
+    let events = use_hook(move || {
+        let (tx, mut rx) = mpsc::unbounded_channel();
         spawn(async move {
-            while let Some(path) = rx.recv().await {
-                if !models.model_folder_paths.peek().contains(&path) {
-                    models.model_folder_paths.write().push(path);
+            while let Some(event) = rx.recv().await {
+                match event {
+                    LibraryEvent::Imported(path) => {
+                        if !models.model_folder_paths.peek().contains(&path) {
+                            models.model_folder_paths.write().push(path);
+                        }
+                    }
+                    LibraryEvent::TimeGapChanged(folder, gap) => cap.apply_time_gap(&folder, gap),
                 }
             }
         });
@@ -59,8 +78,10 @@ pub(super) fn use_tools_window() -> EventHandler<()> {
         state.borrow_mut().opening = true;
         let library = ModelLibrary {
             directory: models.models_folder_path.peek().clone(),
+            runtime: models.onnx_lib_path.peek().clone(),
             initial_models: models.model_folder_paths.peek().clone(),
-            imported: imported.clone(),
+            events: events.clone(),
+            active: active.subscribe(),
         };
         let dom = VirtualDom::new(ToolsWindow)
             .with_root_context(library)

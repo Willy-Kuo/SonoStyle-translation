@@ -1,9 +1,9 @@
 use crate::camera;
 use crate::capture;
-use crate::components::*;
+use crate::components::{Switch, SwitchThumb, TimeGapSelect};
 use crate::config;
 use crate::globals;
-use crate::model;
+use crate::model_config::model_path;
 use crate::notification::AppNotifications;
 use dioxus::prelude::*;
 use std::time;
@@ -16,7 +16,8 @@ pub fn Settings(on_open_tools: EventHandler<()>) -> Element {
     let mut panel_active = use_signal(|| false);
     let mut devices = use_signal(|| vec![]);
     let mut windows = use_signal(|| Vec::<xcap::Window>::new());
-    let cap_status = use_context::<globals::Cap>();
+    let mut cap_status = use_context::<globals::Cap>();
+    let active = (cap_status.active_model)();
     let supported_formats = cap_status.supported_formats;
     let current_format = cap_status.current_format;
     let models_status = use_context::<globals::Models>();
@@ -92,7 +93,7 @@ pub fn Settings(on_open_tools: EventHandler<()>) -> Element {
                                     id: "capture-device",
                                     value: "{config.capture.device_idx}",
                                     onchange: move |evt| {
-                                        let mut notifs = use_context::<AppNotifications>();
+                                        let mut notifs = consume_context::<AppNotifications>();
                                         match evt.value().parse::<usize>() {
                                             Ok(idx) => {
                                                 spawn(async move {
@@ -177,40 +178,36 @@ pub fn Settings(on_open_tools: EventHandler<()>) -> Element {
                             }
                         },
                     }
-                    div { class: "form-group model-control",
-                        label { class: "form-label", r#for: "active-model", "Active model" }
-                        select {
-                            class: "form-control",
-                            id: "active-model",
-                            value: "{config.view.settings.current_model}",
-                            onchange: move |evt| {
-                                let mut notifs = use_context::<AppNotifications>();
-                                match model::Model::new(
-                                    evt.value().into(),
-                                    (models_status.tensorrt_cache_path)(),
-                                    Some((models_status.onnx_lib_path)()),
-                                ) {
-                                    Ok(new_model) => {
-                                        let (reply_tx, _reply_rx) = oneshot::channel();
-                                        let req = capture::CapRequest {
-                                            command: capture::CapCommand::UpdateModel(new_model),
-                                            reply: reply_tx,
-                                        };
-                                        let _ = (cap_status.cmd_tx)().send(req);
-                                        config.view.settings.current_model.set(evt.value());
-                                    }
-                                    Err(e) => {
-                                        log_error!("Model switch failed: {}", e);
-                                        notifs.error(format!("Failed to load model: {}", e));
+                    div {
+                        class: "model-options",
+                        class: if active.as_ref().is_some_and(|m| m.gap.is_some()) { "has-gap" },
+                        div { class: "form-group model-control",
+                            label { class: "form-label", r#for: "active-model", "Active model" }
+                            select {
+                                class: "form-control",
+                                id: "active-model",
+                                value: if active.is_some() { (config.view.settings.current_model)() } else { String::new() },
+                                onchange: move |evt| crate::activate_model(evt.value().into()),
+                                if active.is_none() {
+                                    option { value: "", disabled: true, selected: true, "Select a model" }
+                                }
+                                for path in models_status.model_folder_paths.read().iter() {
+                                    option {
+                                        value: "{model_path(path).display()}",
+                                        selected: active.as_ref().is_some_and(|m| m.folder == *path),
+                                        "{path.file_name().unwrap_or_default().to_string_lossy()}"
                                     }
                                 }
-                            },
-                            for path in models_status.model_folder_paths.read().iter() {
-                                if let (Some(folder_path), Some(folder_name)) = (path.to_str(), path.file_name()) {
-                                    option { value: "{folder_path}/{folder_name.to_string_lossy()}.onnx",
-                                        "{folder_name.to_string_lossy()}"
+                            }
+                        }
+                        if let Some(globals::ActiveModel { folder, gap: Some(settings) }) = active.clone() {
+                            TimeGapSelect {
+                                settings,
+                                on_change: move |gap| {
+                                    if super::save_time_gap(&folder, gap) {
+                                        cap_status.apply_time_gap(&folder, gap);
                                     }
-                                }
+                                },
                             }
                         }
                     }

@@ -1,13 +1,13 @@
 use base64::{engine::general_purpose, Engine as _};
 use dioxus::prelude::*;
-use ndarray::{s, Array3, ArrayView3};
+use ndarray::{s, Array3, Array4, ArrayView3};
 use ort::value::TensorRef;
 use std::string::String;
 use std::{panic, thread, time};
 use tokio::sync::oneshot;
 use tracing::{debug, error as log_error, warn};
 
-use crate::{camera, config, error::CaptureError, model::Model};
+use crate::{camera, config, error::CaptureError, model::Model, model_config::TimeGap};
 
 pub enum CapMsg {
     Frame(String, String),
@@ -25,6 +25,7 @@ pub enum CapMsg {
 
 pub enum CapCommand {
     UpdateModel(Model),
+    UpdateTimeGap(TimeGap),
     UpdateDevice {
         device_idx: usize,
         resolution: (u32, u32),
@@ -72,7 +73,7 @@ impl Cap {
     }
 
     pub fn new(model: Model) -> Result<Self, CaptureError> {
-        let config = use_context::<config::Config>();
+        let config = consume_context::<config::Config>();
         let source_type = (config.capture.source)();
         let device_idx = (config.capture.device_idx)();
         let window_id = (config.capture.window_id)();
@@ -108,16 +109,33 @@ impl Cap {
 
         let input_tensor = self.model.preprocess(&cropped_array.view());
 
+        fn tensor_ref(array: &Array4<f32>) -> Result<TensorRef<'_, f32>, CaptureError> {
+            TensorRef::from_array_view(array).map_err(|e| {
+                CaptureError::FrameProcessing(format!("Failed to create TensorRef: {}", e))
+            })
+        }
+        let current = tensor_ref(&input_tensor)?;
+
         let model_latency_start = time::Instant::now();
-        let outputs = self
-            .model
-            .session
-            .run(ort::inputs![TensorRef::from_array_view(&input_tensor)
-                .map_err(|e| CaptureError::FrameProcessing(format!(
-                    "Failed to create TensorRef: {}",
-                    e
-                )))?])
-            .map_err(|e| CaptureError::FrameProcessing(format!("Model inference failed: {}", e)))?;
+        let outputs = match &self.model.temporal {
+            None => self.model.session.run(ort::inputs![current]),
+            Some(temporal) => {
+                // Temporal model: frame t-gap as support, or the current frame itself until
+                // enough frames of this size have been captured.
+                let support = tensor_ref(
+                    temporal
+                        .history
+                        .support(&input_tensor)
+                        .unwrap_or(&input_tensor),
+                )?;
+                if temporal.support_idx == 0 {
+                    self.model.session.run(ort::inputs![support, current])
+                } else {
+                    self.model.session.run(ort::inputs![current, support])
+                }
+            }
+        }
+        .map_err(|e| CaptureError::FrameProcessing(format!("Model inference failed: {}", e)))?;
         *model_latency = model_latency_start.elapsed().as_millis() as f64;
 
         let (shape, data) = outputs[0].try_extract_tensor::<f32>().map_err(|e| {
@@ -131,6 +149,10 @@ impl Cap {
 
         let output_u8 = Model::postprocess(output_view)
             .map_err(|e| CaptureError::FrameProcessing(format!("Postprocessing failed: {}", e)))?;
+        drop(outputs);
+        if let Some(temporal) = &mut self.model.temporal {
+            temporal.history.push(input_tensor);
+        }
         let flat_data = output_u8
             .as_standard_layout()
             .into_owned()
@@ -265,6 +287,11 @@ impl Cap {
                 match command {
                     CapCommand::UpdateModel(new_model) => {
                         self.model = new_model;
+                    }
+                    CapCommand::UpdateTimeGap(selection) => {
+                        if let Some(temporal) = &mut self.model.temporal {
+                            temporal.set_time_gap(selection);
+                        }
                     }
                     CapCommand::UpdateDevice {
                         device_idx,

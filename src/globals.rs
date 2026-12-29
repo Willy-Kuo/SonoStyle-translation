@@ -1,5 +1,6 @@
 use crate::bootstrap::AppEnvironment;
 use crate::capture;
+use crate::model_config::{model_path, GapSettings, TimeGap};
 use crate::notification::AppNotifications;
 use dioxus::prelude::*;
 use std::{fs, path::PathBuf};
@@ -34,11 +35,12 @@ impl Models {
         let mut model_folder_paths = Vec::new();
 
         if let Ok(read_dir) = fs::read_dir(&models_folder_path) {
-            for entry in read_dir {
-                if let Ok(entry) = entry {
+            for entry in read_dir.flatten() {
+                if model_path(&entry.path()).is_file() {
                     model_folder_paths.push(entry.path());
                 }
             }
+            model_folder_paths.sort();
         }
 
         let onnx_lib_filename = if cfg!(target_os = "windows") {
@@ -62,8 +64,15 @@ impl Models {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveModel {
+    pub folder: PathBuf,
+    pub gap: Option<GapSettings>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Cap {
+    pub active_model: Signal<Option<ActiveModel>>,
     pub predicted_image_src: Signal<String>,
     pub original_image_src: Signal<String>,
     pub fps: Signal<i32>,
@@ -77,6 +86,7 @@ pub struct Cap {
 impl Cap {
     pub fn new() -> Self {
         Self {
+            active_model: Signal::new(None),
             predicted_image_src: Signal::new("data:image/png;base64,".to_string()),
             original_image_src: Signal::new("data:image/png;base64,".to_string()),
             fps: Signal::new(0),
@@ -86,6 +96,30 @@ impl Cap {
             supported_formats: Signal::new(Vec::new()),
             cmd_tx: Signal::new(mpsc::unbounded_channel::<capture::CapRequest>().0),
         }
+    }
+
+    /// Commands and model switches are serialized in the capture window.
+    pub fn apply_time_gap(&mut self, folder: &std::path::Path, selection: TimeGap) {
+        let mut active = self.active_model.peek().clone();
+        let Some(model) = active.as_mut().filter(|m| m.folder == folder) else {
+            return;
+        };
+        let Some(gap) = &mut model.gap else { return };
+        if gap.selection == selection {
+            return;
+        }
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let request = capture::CapRequest {
+            command: capture::CapCommand::UpdateTimeGap(selection),
+            reply,
+        };
+        if self.cmd_tx.peek().send(request).is_err() {
+            consume_context::<AppNotifications>()
+                .error("Time gap saved, but capture is unavailable.");
+            return;
+        }
+        gap.selection = selection;
+        self.active_model.set(active);
     }
 }
 

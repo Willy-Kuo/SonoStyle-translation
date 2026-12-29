@@ -2,5 +2,8 @@
 pub mod switch;
 pub use switch::*;
 
+pub mod time_gap;
+pub use time_gap::*;
+
 pub mod toast;
 pub use toast::*;

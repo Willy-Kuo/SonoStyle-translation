@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::path;
 
@@ -5,13 +6,85 @@ use ndarray::{Array3, Array4, ArrayView3, ArrayViewD};
 use ort::{ep, init, session::Session};
 use tracing::{error as log_error, info};
 
-use crate::error::ModelError;
+use crate::{
+    error::ModelError,
+    model_config::{GapSettings, ModelConfig, TimeGap},
+};
+
+/// Name of the supporting-frame input of a temporal model (NEGCUT+WAIT `*_wait.onnx` exports).
+const SUPPORT_INPUT_NAME: &str = "support";
+
+/// The last `gap` preprocessed frames, so a temporal model can be fed frame t-gap as its support.
+pub struct FrameHistory {
+    gap: usize,
+    frames: VecDeque<Array4<f32>>,
+}
+
+impl FrameHistory {
+    pub fn new(gap: usize) -> Self {
+        let gap = gap.max(1);
+        Self {
+            gap,
+            frames: VecDeque::new(),
+        }
+    }
+
+    pub fn gap(&self) -> usize {
+        self.gap
+    }
+
+    /// Frame t-gap, or `None` while fewer than `gap` frames of `current`'s shape have been seen
+    /// (the caller then uses the current frame itself, as the model was trained to do).
+    pub fn support(&self, current: &Array4<f32>) -> Option<&Array4<f32>> {
+        if self.frames.len() < self.gap {
+            return None;
+        }
+        self.frames
+            .front()
+            .filter(|frame| frame.shape() == current.shape())
+    }
+
+    /// Record the frame just processed. A change of frame shape (e.g. a new crop) restarts the history.
+    pub fn push(&mut self, frame: Array4<f32>) {
+        if self
+            .frames
+            .back()
+            .is_some_and(|last| last.shape() != frame.shape())
+        {
+            self.frames.clear();
+        }
+        self.frames.push_back(frame);
+        while self.frames.len() > self.gap {
+            self.frames.pop_front();
+        }
+    }
+}
+
+/// Second input of a temporal model: a supporting frame from `gap` frames earlier.
+pub struct TemporalInput {
+    /// Position of the support input in the session's input order.
+    pub support_idx: usize,
+    pub settings: GapSettings,
+    pub history: FrameHistory,
+}
+
+impl TemporalInput {
+    pub fn set_time_gap(&mut self, selection: TimeGap) {
+        self.settings.selection = selection;
+        let gap = self.settings.effective();
+        if gap != self.history.gap() {
+            self.history = FrameHistory::new(gap);
+        }
+    }
+}
 
 pub struct Model {
     pub session: Session,
     pub model_path: path::PathBuf,
     pub input_shape: Vec<i64>,
     pub output_shape: Vec<i64>,
+    /// Set for two-input temporal models (current frame + supporting frame t-gap).
+    pub temporal: Option<TemporalInput>,
 }
 
 impl Model {
@@ -64,12 +137,52 @@ impl Model {
                 ))
             })?;
 
-        let input_shape = session.inputs()[0]
+        Self::from_session(model_path, session)
+    }
+
+    fn from_session(model_path: path::PathBuf, session: Session) -> Result<Self, ModelError> {
+        let folder = model_path
+            .parent()
+            .ok_or_else(|| ModelError::SessionInit("Missing model directory".into()))?;
+        let config = ModelConfig::for_session(&session, folder);
+        let temporal = match session.inputs().len() {
+            1 => None,
+            2 => {
+                let support_idx = session
+                    .inputs()
+                    .iter()
+                    .position(|input| input.name() == SUPPORT_INPUT_NAME)
+                    .unwrap_or(1);
+                let settings = config.gap_settings().ok_or_else(|| {
+                    ModelError::SessionInit("Missing temporal settings".into())
+                })?;
+                Some(TemporalInput {
+                    support_idx,
+                    settings,
+                    history: FrameHistory::new(settings.effective()),
+                })
+            }
+            n => {
+                return Err(ModelError::SessionInit(format!(
+                    "Unsupported model: {} inputs (expected 1, or 2 for a temporal model with a '{}' input)",
+                    n, SUPPORT_INPUT_NAME
+                )))
+            }
+        };
+        let image_idx = match &temporal {
+            Some(t) => 1 - t.support_idx,
+            None => 0,
+        };
+
+        let input_shape = session.inputs()[image_idx]
             .dtype()
             .tensor_shape()
             .ok_or_else(|| ModelError::SessionInit("Failed to get input tensor shape".to_string()))?
             .to_vec();
-        let output_shape = session.outputs()[0]
+        let output_shape = session
+            .outputs()
+            .first()
+            .ok_or_else(|| ModelError::SessionInit("Model has no output".into()))?
             .dtype()
             .tensor_shape()
             .ok_or_else(|| {
@@ -77,11 +190,22 @@ impl Model {
             })?
             .to_vec();
 
+        let input_names: Vec<&str> = session.inputs().iter().map(|i| i.name()).collect();
+
         info!(
-            "Model loaded successfully: {} (input: {:?}, output: {:?})",
+            "Model loaded successfully: {} (inputs: {:?} {:?}, output: {:?}{})",
             model_path.to_string_lossy(),
+            input_names,
             input_shape,
-            output_shape
+            output_shape,
+            match &temporal {
+                Some(t) => format!(
+                    ", temporal: '{}' = frame t-{}",
+                    input_names[t.support_idx],
+                    t.history.gap()
+                ),
+                None => String::new(),
+            }
         );
 
         Ok(Self {
@@ -89,6 +213,7 @@ impl Model {
             model_path: model_path,
             input_shape: input_shape,
             output_shape: output_shape,
+            temporal: temporal,
         })
     }
 
@@ -172,5 +297,35 @@ impl Model {
         });
 
         Ok(output_u8.into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_gaps_uses_the_right_frame_and_restores_auto() {
+        let mut temporal = TemporalInput {
+            support_idx: 1,
+            settings: GapSettings {
+                training: Some(3),
+                selection: TimeGap::Auto,
+            },
+            history: FrameHistory::new(3),
+        };
+        let frame = |value| Array4::from_elem((1, 3, 2, 2), value);
+        for n in 1..=3 {
+            temporal.history.push(frame(n as f32));
+        }
+        temporal.set_time_gap(TimeGap::Frames(3));
+        assert_eq!(temporal.history.support(&frame(4.)), Some(&frame(1.)));
+        temporal.set_time_gap(TimeGap::Frames(1));
+        assert_eq!(temporal.history.support(&frame(4.)), None);
+        temporal.history.push(frame(4.));
+        assert_eq!(temporal.history.support(&frame(5.)), Some(&frame(4.)));
+        temporal.set_time_gap(TimeGap::Auto);
+        assert_eq!(temporal.history.gap(), 3);
+        assert_eq!(temporal.history.support(&frame(5.)), None);
     }
 }

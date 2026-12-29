@@ -1,0 +1,8 @@
+.gap-control {
+    flex: 0 1 150px;
+    min-width: 0;
+}
+
+.form-group.gap-control {
+    margin: 0;
+}

@@ -22,6 +22,7 @@ mod error;
 mod globals;
 mod log_buffer;
 mod model;
+mod model_config;
 mod notification;
 mod views;
 
@@ -65,81 +66,13 @@ fn App() -> Element {
     use_context_provider(|| log_buf);
 
     use_future(move || async move {
-        let config = use_context::<config::Config>();
-        let models_status = use_context::<globals::Models>();
-        let mut cap_status = use_context::<globals::Cap>();
-        let mut notifs = use_context::<AppNotifications>();
-
-        let mut model_path: path::PathBuf = path::PathBuf::new();
-        let mut current_model = config.view.settings.current_model;
-        if !path::Path::new(&(current_model)()).exists() {
-            if let Some(model_folder_path) = (models_status.model_folder_paths)().first() {
-                if let Some(model_file_name) = model_folder_path.file_name() {
-                    model_path = model_folder_path
-                        .join(model_file_name)
-                        .with_extension("onnx");
-                    current_model.set(model_path.to_string_lossy().to_string());
-                }
-            }
-        } else {
-            model_path.push(&(current_model)());
-        }
-
-        let model = match model::Model::new(
-            model_path,
-            (models_status.tensorrt_cache_path)(),
-            Some((models_status.onnx_lib_path)()),
-        ) {
-            Ok(m) => m,
-            Err(e) => {
-                log_error!("Model initialization failed: {}", e);
-                notifs.error(format!("Model initialization failed: {}", e));
-                return;
-            }
-        };
-
-        let cap = match Cap::new(model) {
-            Ok(c) => c,
-            Err(e) => {
-                log_error!("Camera initialization failed: {}", e);
-                notifs.error(format!("Camera initialization failed: {}", e));
-                return;
-            }
-        };
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<capture::CapRequest>();
-        let (tx, mut rx) = mpsc::unbounded_channel::<capture::CapMsg>();
-        cap_status.cmd_tx.set(cmd_tx);
-
-        cap.run(tx, cmd_rx);
-
-        let mut status = use_context::<globals::Cap>();
-        while let Some(msg) = rx.recv().await {
-            match msg {
-                capture::CapMsg::Frame(b64, b64_original) => {
-                    status.predicted_image_src.set(b64);
-                    status.original_image_src.set(b64_original);
-                }
-                capture::CapMsg::Error(err) => {
-                    log_error!("Capture error: {}", err);
-                    notifs.error(format!("Capture error: {}", err));
-                }
-                capture::CapMsg::CameraFormats {
-                    current_format,
-                    supported_formats,
-                } => {
-                    status.current_format.set(current_format);
-                    status.supported_formats.set(supported_formats);
-                }
-                capture::CapMsg::Status {
-                    fps,
-                    latency,
-                    model_latency,
-                } => {
-                    status.fps.set(fps);
-                    status.latency.set(latency);
-                    status.model_latency.set(model_latency);
-                }
-            }
+        let config = consume_context::<config::Config>();
+        let models = consume_context::<globals::Models>();
+        let saved = path::PathBuf::from((config.view.settings.current_model)());
+        if saved.is_file() {
+            activate_model(saved);
+        } else if let Some(folder) = models.model_folder_paths.peek().first() {
+            activate_model(model_config::model_path(folder));
         }
     });
 
@@ -150,4 +83,91 @@ fn App() -> Element {
         Home {}
         ToastContainer {}
     }
+}
+
+/// The first successful selection starts capture, including after an empty-library launch.
+fn activate_model(path: path::PathBuf) {
+    let models = consume_context::<globals::Models>();
+    let mut status = consume_context::<globals::Cap>();
+    let mut config = consume_context::<config::Config>();
+    let mut notifs = consume_context::<AppNotifications>();
+    let model = match model::Model::new(
+        path.clone(),
+        (models.tensorrt_cache_path)(),
+        Some((models.onnx_lib_path)()),
+    ) {
+        Ok(model) => model,
+        Err(e) => {
+            log_error!("Model initialization failed: {e}");
+            notifs.error(format!("Failed to load model: {e}"));
+            return;
+        }
+    };
+    let active = globals::ActiveModel {
+        folder: model
+            .model_path
+            .parent()
+            .unwrap_or(path::Path::new(""))
+            .to_owned(),
+        gap: model.temporal.as_ref().map(|t| t.settings),
+    };
+    if status.cmd_tx.peek().is_closed() {
+        let cap = match Cap::new(model) {
+            Ok(cap) => cap,
+            Err(e) => {
+                notifs.error(format!("Camera initialization failed: {e}"));
+                return;
+            }
+        };
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        status.cmd_tx.set(cmd_tx);
+        cap.run(tx, cmd_rx);
+        spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    capture::CapMsg::Frame(b64, b64_original) => {
+                        status.predicted_image_src.set(b64);
+                        status.original_image_src.set(b64_original);
+                    }
+                    capture::CapMsg::Error(err) => {
+                        log_error!("Capture error: {}", err);
+                        notifs.error(format!("Capture error: {}", err));
+                    }
+                    capture::CapMsg::CameraFormats {
+                        current_format,
+                        supported_formats,
+                    } => {
+                        status.current_format.set(current_format);
+                        status.supported_formats.set(supported_formats);
+                    }
+                    capture::CapMsg::Status {
+                        fps,
+                        latency,
+                        model_latency,
+                    } => {
+                        status.fps.set(fps);
+                        status.latency.set(latency);
+                        status.model_latency.set(model_latency);
+                    }
+                }
+            }
+        });
+    } else {
+        let (reply, _) = tokio::sync::oneshot::channel();
+        let request = capture::CapRequest {
+            command: capture::CapCommand::UpdateModel(model),
+            reply,
+        };
+        if status.cmd_tx.peek().send(request).is_err() {
+            notifs.error("Could not switch models. Capture stopped.");
+            return;
+        }
+    }
+    status.active_model.set(Some(active));
+    config
+        .view
+        .settings
+        .current_model
+        .set(path.to_string_lossy().into_owned());
 }

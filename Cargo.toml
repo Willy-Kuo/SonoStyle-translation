@@ -1,7 +1,6 @@
 [package]
 name = "SonoStyle-translation"
-version = "0.1.0"
-authors = ["Willy-Kuo <willykuo0731@gmail.com>"]
+version = "0.2.1"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -24,7 +23,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "0.9.11"
 xcap = "0.9.3"
-yuvutils-rs = "0.8.3"
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 libjpeg-turbo-rs = "0.8.0"
 

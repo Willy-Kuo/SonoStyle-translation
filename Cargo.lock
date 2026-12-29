@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "SonoStyle-translation"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -25,7 +25,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "xcap",
- "yuvutils-rs",
 ]
 
 [[package]]
@@ -8332,15 +8331,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "synstructure",
-]
-
-[[package]]
-name = "yuvutils-rs"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b699b6503cd14c70b258eaffedd7ada5a781ea23206eeb9066736b99ba37af1"
-dependencies = [
- "num-traits",
 ]
 
 [[package]]
